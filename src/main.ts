@@ -112,7 +112,7 @@ const setup: ControlSetup = {
   knowledge: loadKnowledge(env.ZEN_KNOWLEDGE_FILE || ''),
   research: makeResearch(join(data, 'research.sqlite'), targets, makeWorkflow(githubToken)),
   store,
-  feed: new LiveFeed(),
+  feed: new LiveFeed((e) => store.appendHistory(e.user, e.chat, e.kind, e.text)),
   projectRoot: resolve(env.ZEN_PROJECTS || '.runtime/projects'),
   audit,
   hostAgent,

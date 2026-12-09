@@ -126,5 +126,6 @@ export interface AdminPort {
   stop(): void;
   resume(): void;
   watch(user: string, chat: string, after: number, emit: (e: LiveEvent) => void): () => void;
+  history(user: string, chat: string, before: number, limit: number): LiveEvent[];
   audit(action: string, target: string): void;
 }

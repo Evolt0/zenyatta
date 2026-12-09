@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
-import type { AuditTaskView, ProjectRule, SessionView, TaskSpec, UserRule } from './contracts.ts';
+import type { AuditTaskView, LiveEvent, ProjectRule, SessionView, TaskSpec, UserRule } from './contracts.ts';
 import { SettingsError } from './settings-contracts.ts';
 import type { GroupPolicy } from './access-contracts.ts';
 
@@ -67,7 +67,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS drafts(id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, chat TEXT NOT NULL, title TEXT NOT NULL, due TEXT NOT NULL, source TEXT NOT NULL, token TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL, receipt TEXT NOT NULL DEFAULT '', delivered INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS drafts_owner ON drafts(user,chat,state);
       CREATE TABLE IF NOT EXISTS audit(time INTEGER NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL); CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
-      CREATE TABLE IF NOT EXISTS host_agent_users(user TEXT PRIMARY KEY REFERENCES users ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS host_agent_users(user TEXT PRIMARY KEY REFERENCES users ON DELETE CASCADE);      CREATE TABLE IF NOT EXISTS chat_history(seq INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, text TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS chat_history_chat ON chat_history(user,chat,seq);
+
       CREATE TABLE IF NOT EXISTS audit_task(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, at_time TEXT NOT NULL, chat TEXT NOT NULL, run_seq INTEGER NOT NULL, stop_seq INTEGER NOT NULL, last_run INTEGER NOT NULL, last_status TEXT NOT NULL, last_report TEXT NOT NULL, heartbeat INTEGER NOT NULL DEFAULT 0);
       INSERT OR IGNORE INTO audit_task(id,enabled,at_time,chat,run_seq,stop_seq,last_run,last_status,last_report) VALUES(1,0,'09:50','',0,0,0,'','');`);
     this.run('INSERT OR IGNORE INTO gate VALUES(1,?,0)', tenant);
@@ -126,6 +128,7 @@ export class Store {
     const now = Date.now();
     this.run('DELETE FROM seen WHERE time<?', now - 2 * 86400000);
     this.run('DELETE FROM audit WHERE time<?', now - 30 * 86400000);
+    this.run('DELETE FROM chat_history WHERE time<?', now - 30 * 86400000);
     this.run(
       "UPDATE drafts SET state='cancelled',title='',due='',source='' WHERE expires<=? AND state IN ('preview','pending')",
       now
@@ -322,6 +325,20 @@ export class Store {
       user,
       chat
     );
+  }
+  appendHistory(user: string, chat: string, kind: string, text: string) {
+    this.run('INSERT INTO chat_history(user,chat,kind,time,text) VALUES(?,?,?,?,?)', user, chat, kind, Date.now(), text.slice(0, 8192));
+    this.run('DELETE FROM chat_history WHERE user=? AND chat=? AND seq NOT IN (SELECT seq FROM chat_history WHERE user=? AND chat=? ORDER BY seq DESC LIMIT 2000)', user, chat, user, chat);
+  }
+  history(user: string, chat: string, before: number, limit: number): LiveEvent[] {
+    return this.many<LiveEvent>(
+      'SELECT seq,time,user,chat,kind,text FROM chat_history WHERE user=? AND chat=? AND (?=0 OR seq<?) ORDER BY seq DESC LIMIT ?',
+      user, chat, before, limit
+    ).reverse();
+  }
+  clearHistory(user: string, chat?: string) {
+    if (chat) this.run('DELETE FROM chat_history WHERE user=? AND chat=?', user, chat);
+    else this.run('DELETE FROM chat_history WHERE user=?', user);
   }
   sessions(): SessionView[] {
     return this.many<SessionView>('SELECT user,chat,time FROM sessions ORDER BY time DESC');

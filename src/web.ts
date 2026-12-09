@@ -17,7 +17,7 @@ const securityHeaders = new Map([
 const routes = {
   '/': true, '/console.css': true, '/login.js': true, '/console.js': true, '/settings.js': true, '/access.js': true,
   '/api/directory': true, '/api/settings': true, '/api/settings/authorization': true, '/api/snapshot': true,
-  '/api/events': true, '/api/login': true, '/api/logout': true, '/api/stop': true, '/api/resume': true,
+  '/api/events': true, '/api/history': true, '/api/login': true, '/api/logout': true, '/api/stop': true, '/api/resume': true,
   '/api/users': true, '/api/group-policy': true, '/api/projects': true, '/api/audit': true, '/api/host-agent': true,
   '/api/audit/run': true, '/api/audit/stop': true, '/api/settings/model': true,
   '/api/settings/model/test': true, '/api/settings/feishu': true, '/api/settings/feishu/test': true,
@@ -204,6 +204,16 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
       if (path === '/api/settings') { const value = await settings.view(); requireSession(); return json(res, 200, value); }
       if (path === '/api/settings/authorization') return json(res, 200, { job: settings.authorization(key) });
       if (path === '/api/snapshot') { const state = await admin.snapshot(); requireSession(); return json(res, 200, state); }
+      if (path === '/api/history') {
+        const user = text(url.searchParams.get('user')), chat = text(url.searchParams.get('chat'));
+        const before = url.searchParams.get('before') ?? '0';
+        if (!/^\d+$/.test(before) || !Number.isSafeInteger(Number(before))) reject(400, '无效的历史游标。');
+        const state = await admin.snapshot();
+        requireSession();
+        if (!state.users.some(u => u.id === user && u.enabled) || !state.sessions.some(s => s.user === user && s.chat === chat)) reject(404, '该会话不可查看。');
+        admin.audit('history', JSON.stringify([user, chat]));
+        return json(res, 200, { events: admin.history(user, chat, Number(before), 200) });
+      }
       if (path === '/api/events') {
         const user = text(url.searchParams.get('user')), chat = text(url.searchParams.get('chat'));
         const cursor = req.headers['last-event-id'] ?? url.searchParams.get('after') ?? '0';

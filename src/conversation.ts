@@ -179,6 +179,7 @@ export class Conversations {
       if (/^\/(?:new|clear)$/.test(text) || text === '清除会话') {
         this.forget(user, chat);
         store.clearSession(user, chat);
+        store.clearHistory(user, chat);
         await reply('本会话上下文及待确认草案已清除。已提交的飞书任务或 PR 不受影响。');
         return;
       }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { LiveEvent } from '../src/contracts.ts';
 import { fixture } from './fixture.ts';
 
-test('help explains live viewing; resets and the two-hour window clear history without closing the DM', async (t) => {
+test('help lists commands; resets and the two-hour window clear history without closing the DM', async (t) => {
   const lines: string[][] = [];
   const f = fixture(t, async (_c, turn) => {
     lines.push(turn.history.map((x) => x.text));
@@ -13,9 +13,8 @@ test('help explains live viewing; resets and the two-hour window clear history w
   const u = 'ou_a';
   f.allow(u);
   const help = await f.send(u, '/help');
-  for (const cmd of ['/ask', '/fix', '/new', '/clear', '/help']) assert.ok(help.includes(cmd));
-  assert.equal(help.match(/管理员可实时查看/g)?.length, 1);
-  assert.match(help, /配置的模型处理/);
+  for (const cmd of ['/ask', '/work', '/stop', '/new', '/clear', '/help']) assert.ok(help.includes(cmd));
+  assert.doesNotMatch(help, /管理员可实时查看/);
   assert.equal(lines.length, 0);
   for (const cmd of ['/clear', '/new']) {
     await f.send(u, '旧信息');
@@ -27,7 +26,7 @@ test('help explains live viewing; resets and the two-hour window clear history w
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 7200001 });
   await f.send(u, '过两小时');
   assert.deepEqual(lines.at(-1), []);
-  assert.match(await f.send(u, '/help'), /管理员可实时查看/);
+  assert.match(await f.send(u, '/help'), /使用|问答|会话/);
 });
 
 test('document access codes delivered only in private reply; absent from model, memory and admin stream', async (t) => {
@@ -57,19 +56,11 @@ test('document access codes delivered only in private reply; absent from model, 
   assert.doesNotMatch(outputs.join(''), /管理员可实时查看/);
 });
 
-test('a first repair request delivers the notice on the confirmation card, not as a separate message', async (t) => {
-  const f = fixture(t, async () => '已定位问题', { targets: { orders: { repo: 'team/orders', ref: 'main' } } });
-  const cards: string[] = [];
-  f.cfg.media.evidence = async (m) => ({ text: m.text, images: [] });
-  f.cfg.media.card = async (_m, _id, body) => { cards.push(body); };
+test('fix entry is disabled until the isolated pipeline is configured', async (t) => {
+  const f = fixture(t, async () => '不应调用模型', { targets: { orders: { repo: 'team/orders', ref: 'main' } } });
   f.control.resume();
   f.allow('ou_member');
   f.store.setProject({ folder: 'orders', label: '订单', enabled: true, external: false, users: ['ou_member'] });
-  await f.send('ou_member', '/fix orders 查询失败');
-  assert.equal(f.sent.length, 0);
-  assert.equal(cards.length, 1);
-  assert.match(cards[0]!, /已定位问题[\s\S]*确认[\s\S]*管理员可实时查看/);
-  const status = await f.send('ou_member', '/fix 状态');
-  assert.match(status, /待本人确认/);
-  assert.doesNotMatch(status, /管理员可实时查看/);
+  const answer = await f.send('ou_member', '/fix orders 查询失败');
+  assert.match(answer, /暂未开放/);
 });

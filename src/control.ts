@@ -105,6 +105,7 @@ export class Control implements AdminPort {
     if (this.maintenance?.user === user) this.maintenance.abort.abort();
     for (const j of this.jobs) if (j.user === user) j.abort.abort();
     this.conversations.forget(user);
+    if (forgetSession) this.cfg.store.clearHistory(user);
     this.cfg.store.clearUser(user, forgetSession);
   }
   setUser(r: UserRule) {
@@ -162,6 +163,11 @@ export class Control implements AdminPort {
       store.removeProject(folder);
       for (const u of p.users) this.invalidate(u, false);
     });
+  }
+  history(user: string, chat: string, before: number, limit: number): LiveEvent[] {
+    if (!this.cfg.store.allowed(user) || !this.cfg.store.session(user, chat))
+      throw new Error('该用户未获准或尚未建立此单聊。');
+    return this.cfg.store.history(user, chat, before, limit);
   }
   watch(user: string, chat: string, after: number, emit: (e: LiveEvent) => void) {
     if (!this.cfg.store.allowed(user) || !this.cfg.store.session(user, chat))

@@ -158,20 +158,15 @@ function observe(force = false) {
   const current = snapshot?.sessions.find((session) => sessionKey(session) === key);
   if (current) setConversationHeader(current);
   renderSessions();
-  const stream = new EventSource(`/api/events?${new URLSearchParams({ user, chat })}`);
-  source = stream;
   el('streamStatus').textContent = '连接中';
-  el('streamNote').textContent = '正在读取近期事件…';
-  stream.onopen = () => {
-    if (source !== stream) return;
-    el('streamStatus').textContent = '实时连接';
-    el('retry').hidden = true;
-    el('streamNote').textContent = '仅显示内存中近期保留的事件。';
-  };
-  stream.onmessage = (event) => {
-    if (source !== stream) return;
-    const e = JSON.parse(event.data);
-    if (e.user !== user || e.chat !== chat || !Object.hasOwn(kinds, e.kind)) return;
+  el('streamNote').textContent = '正在读取历史记录…';
+  const marker = { user, chat };
+  let cursor = 0;
+  const seenSeq = new Set();
+  function appendEvent(e) {
+    if (e.user !== marker.user || e.chat !== marker.chat || !Object.hasOwn(kinds, e.kind)) return;
+    if (e.seq && seenSeq.has(e.seq)) return;
+    if (e.seq) { seenSeq.add(e.seq); cursor = Math.max(cursor, e.seq); }
     const item = node('li');
     item.dataset.kind = e.kind;
     const time = node('time', stamp.format(e.time));
@@ -184,21 +179,41 @@ function observe(force = false) {
     const timeline = el('timeline');
     const atEnd = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 24;
     timeline.append(item);
-    if (timeline.childElementCount > 180) {
-      timeline.firstElementChild.remove();
-      el('streamNote').textContent = '窗口仅显示最近 180 条事件。';
-    }
+    if (timeline.childElementCount > 400) timeline.firstElementChild.remove();
     if (atEnd) timeline.scrollTop = timeline.scrollHeight;
-  };
-  stream.onerror = () => {
-    if (source !== stream) return;
-    const closed = stream.readyState === EventSource.CLOSED;
-    el('streamStatus').textContent = closed ? '连接已关闭' : '连接中断';
-    el('streamNote').textContent = closed
-      ? '请检查会话权限和登录状态，再重新连接。'
-      : '正在尝试从上次事件继续；无法补齐的记录会标为缺口。';
-    el('retry').hidden = !closed;
-  };
+  }
+  void (async () => {
+    try {
+      const page = await request(`history?${new URLSearchParams({ user, chat })}`);
+      if (selection !== key) return;
+      for (const e of page.events || []) appendEvent(e);
+      el('streamNote').textContent = '已加载最近历史；新消息实时追加。';
+    } catch {
+      if (selection !== key) return;
+      el('streamNote').textContent = '历史读取失败，仅显示实时消息。';
+    }
+    if (selection !== key) return;
+    const stream = new EventSource(`/api/events?${new URLSearchParams({ user, chat, after: String(cursor) })}`);
+    source = stream;
+    stream.onopen = () => {
+      if (source !== stream) return;
+      el('streamStatus').textContent = '实时连接';
+      el('retry').hidden = true;
+    };
+    stream.onmessage = (event) => {
+      if (source !== stream) return;
+      appendEvent(JSON.parse(event.data));
+    };
+    stream.onerror = () => {
+      if (source !== stream) return;
+      const closed = stream.readyState === EventSource.CLOSED;
+      el('streamStatus').textContent = closed ? '连接已关闭' : '连接中断';
+      el('streamNote').textContent = closed
+        ? '请检查会话权限和登录状态，再重新连接。'
+        : '正在尝试从上次事件继续；无法补齐的记录会标为缺口。';
+      el('retry').hidden = !closed;
+    };
+  })();
 }
 function options(select, rows, placeholder) {
   const previous = select.value;

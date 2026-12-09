@@ -15,6 +15,10 @@ export function redact(text: string) {
 
 export class LiveFeed {
   private events: LiveEvent[] = [];
+  private persist?: (event: LiveEvent) => void;
+  constructor(persist?: (event: LiveEvent) => void) {
+    this.persist = persist;
+  }
   private watchers = new Set<{ user: string; chat: string; emit: (e: LiveEvent) => void }>();
   private floor = Date.now() * 1000;
   private seq = this.floor;
@@ -38,6 +42,9 @@ export class LiveFeed {
       text: redact(text).slice(0, 8192),
     };
     this.events.push(event);
+    if (this.persist && event.kind !== 'gap' && event.kind !== 'generating') {
+      try { this.persist(event); } catch {}
+    }
     this.trim();
     for (const w of this.watchers) if (w.user === user && w.chat === chat) w.emit(event);
   }

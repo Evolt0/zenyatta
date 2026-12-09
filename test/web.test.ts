@@ -27,6 +27,7 @@ async function fixture(t: TestContext) {
     requestAuditRun() { task = { ...task, runSeq: task.runSeq + 1 }; return { ...task }; },
     stopAuditTask() { task = { ...task, enabled: false, stopSeq: task.stopSeq + 1 }; return { ...task }; },
     hostAgentUsers() { return []; }, setHostAgentUsers(users) { return users; }, hostAgentEnabled() { return true; },
+    history() { return []; },
     stop() { state.mode = 'stopping'; }, resume() { state.mode = 'running'; },
     watch(user, chat, after, emit) {
       if (after && after < 8) emit({ user, chat, seq: 7, time: 100, kind: 'gap', text: '记录已过期' });
