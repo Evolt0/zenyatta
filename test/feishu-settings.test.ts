@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, readdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, readlink, rm, stat, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { makeFeishuSettings } from '../src/feishu-settings.ts';
@@ -16,7 +16,7 @@ async function fixture(t: TestContext) {
   const bootstrap = {credentials,tenant:'',bin,zone:'Asia/Shanghai'};
   // The child has no network implementation. It intentionally emits unsafe
   // diagnostics and device codes which the settings boundary must discard.
-  await writeFile(bin,`#!${process.execPath}
+  await writeFile(bin,`#!${await realpath(process.execPath)}
 const fs=require('node:fs'), p=require('node:path'), a=process.argv.slice(2), home=process.env.HOME, base=__dirname;
 const mode=fs.existsSync(p.join(base,'mode'))?fs.readFileSync(p.join(base,'mode'),'utf8'):'';
 const out=x=>console.log(JSON.stringify(x)), privateData='private-provider-data';
@@ -31,6 +31,8 @@ if(a[0]==='config' && a.slice(1).join(' ')==='init --app-id cli_example --app-se
 else if(a[2]==='/open-apis/tenant/v2/tenant/query') api({tenant:{tenant_key:mode==='wrong-tenant'?'other-org':mode==='missing-tenant'?undefined:mode==='bad-tenant'?'invalid key':${JSON.stringify(tenant)}}});
 else if(a[2]==='/open-apis/bot/v3/info') { if(mode==='no-bot') fail(); api({open_id:'ou_bot'}) }
 else if(a[2]==='/open-apis/authen/v1/user_info') api({tenant_key:mode==='wrong-tenant'?'wrong':'tenant_example',open_id:mode==='wrong-user'?'ou_wrong':'ou_sender'});
+else if(a[0]==='auth' && a[1]==='status') out({identities:{user:{openId:mode==='wrong-user'?'ou_wrong':'ou_sender',scope:'offline_access search:docs:read task:task:read task:task:write',tokenStatus:mode==='expired'?'expired':'valid',status:mode==='expired'?'missing':mode==='invalid-token'?'verify_failed':'ready',available:mode!=='expired'&&mode!=='invalid-token',verified:mode!=='expired'&&mode!=='invalid-token'}}});
+else if(a[0]==='auth' && a[1]==='logout') { if(mode==='logout-failed') fail(); out({ok:true,loggedOut:true}); }
 else if(a[0]==='auth' && a[1]==='login') {
  let url=${JSON.stringify(url)};
  if(mode==='bad-host') url=url.replace('accounts.feishu.cn','accounts.feishu.cn.attacker.example');
@@ -40,6 +42,8 @@ else if(a[0]==='auth' && a[1]==='login') {
  if(mode==='hang') fs.watch(home,()=>{}); // Hold the child open until cancelled, without a delay.
  else out({event:'authorization_complete',user_open_id:'ou_sender',granted:mode==='missing-scope'?[]:a[a.indexOf('--scope')+1].split(' '),refresh_token_issued:mode!=='no-refresh'});
 } else fail();`,{mode:0o700});
+  const syntax = spawnSync(process.execPath,['--check',bin],{encoding:'utf8'});
+  assert.equal(syntax.status,0,syntax.stderr);
   return {root,bootstrap,settings:makeFeishuSettings(bootstrap),mode:(s:string)=>writeFile(join(root,'mode'),s),
     calls:async ():Promise<{a:string[];home:string}[]> => (await readFile(join(root,'calls'),'utf8')).trim().split('\n').map(s=>JSON.parse(s))};
 }
@@ -47,7 +51,7 @@ const safeFailure = (err:unknown) => err instanceof SettingsError && !/fixture-s
 
 test('first install discovers the tenant from Feishu and restarts from the verified profile without a manual identifier',async t => {
   const {bootstrap,settings,calls,mode} = await fixture(t);
-  assert.deepEqual(await settings.view(users),{appId:'',hasAppSecret:false,bound:false,users:[{...users[0],bound:false}]});
+  assert.deepEqual(await settings.view(users),{appId:'',hasAppSecret:false,bound:false,users:[{id:user,label:'Selected',bound:false,status:'unbound',scopes:[],verified:false}]});
   await assert.rejects(settings.install({appId},signal,noop),safeFailure);
   let promoted = 0;
   for (const reason of ['missing-tenant','bad-tenant','no-bot']) {
@@ -67,7 +71,7 @@ test('first install discovers the tenant from Feishu and restarts from the verif
   assert.equal(await readlink(join(active,'bot','config','events',appId,'bus.log')),'/dev/null');
   const restarted = makeFeishuSettings({...bootstrap,tenant:'different_bootstrap'});
   assert.deepEqual(restarted.current,{...bootstrap,tenant,credentials:active});
-  assert.deepEqual(await restarted.view(users),{appId,hasAppSecret:true,bound:true,users:[{...users[0],bound:false}]});
+  assert.deepEqual(await restarted.view(users),{appId,hasAppSecret:true,bound:true,users:[{id:user,label:'Selected',bound:false,status:'unbound',scopes:[],verified:false}]});
   await restarted.verify(signal);
   await restarted.install({appId},signal,() => { promoted++; }); assert.equal(promoted,0);
   assert.equal(restarted.current.credentials,active);
@@ -80,9 +84,10 @@ test('same-app rotation is all-or-nothing; a successful switch retires old web u
   const {bootstrap,settings,mode} = await fixture(t);
   const oldBot=join(bootstrap.credentials,'bot'), oldUser=join(bootstrap.credentials,'users',user);
   await mkdir(oldBot,{recursive:true}); await mkdir(join(oldUser,'g-ABC123'),{recursive:true});
+  await writeFile(join(oldUser,'g-ABC123','fixture-initialized'),'yes');
   await writeFile(join(oldBot,'bound-app'),appId); await writeFile(join(oldUser,'active'),'g-ABC123');
   const legacy = makeFeishuSettings({...bootstrap,tenant});
-  assert.deepEqual(await legacy.view(users),{appId,hasAppSecret:false,bound:true,users:[{...users[0],bound:true}]});
+  assert.deepEqual(await legacy.view(users),{appId,hasAppSecret:false,bound:true,users:[{id:user,label:'Selected',bound:true,status:'valid',scopes:['offline_access','search:docs:read','task:task:read','task:task:write'],tokenStatus:'valid',verified:true}]});
   await assert.rejects(legacy.install({...draft,appId:'cli_other'},signal,noop),safeFailure);
   await assert.rejects(legacy.install({appId},signal,noop),safeFailure);
   await legacy.install(draft,signal,noop);
@@ -122,7 +127,7 @@ test('OAuth requires the selected grants and live tenant/account, shows only the
   const original = await readFile(join(parent,'active'),'utf8');
   assert.deepEqual((await calls()).find(c=>c.a[1]==='login')?.a,['auth','login','--scope','calendar:calendar.event:read task:task:write','--json']);
   const restarted = makeFeishuSettings(bootstrap);
-  assert.deepEqual((await restarted.view([{id:'ou_other',label:'Only this user'}])).users,[{id:'ou_other',label:'Only this user',bound:false}]);
+  assert.deepEqual((await restarted.view([{id:'ou_other',label:'Only this user'}])).users,[{id:'ou_other',label:'Only this user',bound:false,status:'unbound',scopes:[],verified:false}]);
   await restarted.verifyUser(user,signal);
   for (const problem of ['bad-host','bad-query','bad-page','missing-scope','no-refresh','wrong-user','wrong-tenant']) {
     await mode(problem); links.length=0;
@@ -139,6 +144,31 @@ test('OAuth requires the selected grants and live tenant/account, shows only the
   await mode('ok'); await restarted.verifyUser(user,signal);
 });
 
+test('authorization view distinguishes identity and token failures; revoke retires only the active generation',async t => {
+  const {bootstrap,settings,mode,calls} = await fixture(t);
+  await settings.install(draft,signal,noop); await settings.authorize(user,['task'],signal,noop,noop);
+  const parent = join(settings.current.credentials,'users',user), active = await readFile(join(parent,'active'),'utf8');
+  assert.deepEqual(await settings.scopes(user,signal),{id:user,label:'',bound:true,status:'valid',
+    scopes:['offline_access','search:docs:read','task:task:read','task:task:write'],tokenStatus:'valid',verified:true});
+  for (const [problem,status] of [['wrong-user','identity_mismatch'],['expired','expired'],['invalid-token','token_invalid']] as const) {
+    await mode(problem); const actual = await settings.scopes(user,signal);
+    assert.equal(actual.status,status); assert.equal(actual.verified,false);
+    if (problem === 'wrong-user') assert.deepEqual(actual.scopes,[]);
+  }
+  await mode('logout-failed');
+  await assert.rejects(settings.revoke(user,signal),safeFailure);
+  assert.equal(await readFile(join(parent,'active'),'utf8'),active);
+  await mode('ok');
+  assert.deepEqual(await settings.revoke(user,signal),{loggedOut:true,upstreamConfirmed:false});
+  await assert.rejects(readFile(join(parent,'active'),'utf8'),{code:'ENOENT'});
+  await assert.rejects(stat(join(parent,active)),{code:'ENOENT'});
+  assert.deepEqual((await settings.view(users)).users[0],{...users[0],bound:false,status:'unbound',scopes:[],verified:false});
+  const invoked = await calls();
+  assert.ok(invoked.some(c=>c.a.join(' ')==='auth status --json --verify'));
+  assert.deepEqual(invoked.filter(c=>c.a[1]==='logout').at(-1)?.a,['auth','logout','--json']);
+  assert.ok(invoked.every(c=>!JSON.stringify(c).includes('private-provider-data')));
+});
+
 test('operator user/verify target the active web generation and respect stdin without requiring a bootstrap tenant',async t => {
   const {bootstrap,settings} = await fixture(t); await settings.install(draft,signal,noop);
   const invoke = (...args:string[]) => spawnSync(process.execPath,['src/bind.ts',...args],{input:'fixture-secret-1\n',encoding:'utf8',timeout:5000,
@@ -147,5 +177,11 @@ test('operator user/verify target the active web generation and respect stdin wi
   assert.ok(result.stderr.includes(url)); assert.doesNotMatch(result.stdout + result.stderr,/fixture-secret|private-provider-data/);
   assert.equal((await settings.view(users)).users[0]?.bound,true);
   assert.equal(invoke('verify',user).status,0); await settings.verifyUser(user,signal);
+  const scopes = invoke('scopes',user); assert.equal(scopes.status,0,scopes.stderr);
+  const scopeJson = scopes.stdout.trim().split('\n').find(line => line.startsWith('{"id":'));
+  assert.ok(scopeJson, scopes.stdout); assert.equal(JSON.parse(scopeJson).status,'valid', scopes.stdout); assert.ok(JSON.parse(scopeJson).scopes.includes('task:task:write'));
+  const revoked = invoke('revoke',user); assert.equal(revoked.status,0,revoked.stderr);
+  assert.match(revoked.stdout,/无法报告上游撤权结果/); assert.doesNotMatch(revoked.stdout + revoked.stderr,/private-provider-data|fixture-secret/);
+  assert.equal(invoke('verify',user).status,1);
   assert.equal(invoke('bot','cli_other').status,1);
 });

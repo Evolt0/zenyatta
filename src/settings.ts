@@ -97,6 +97,17 @@ export class Settings implements ConsoleSettings {
       user
     );
   }
+  revokeUser(user: string, signal: AbortSignal) {
+    this.requireUser(user);
+    return this.control.configure(signal, async s => {
+      this.requireUser(user);
+      const receipt = await this.bots.revoke(user, s);
+      s.throwIfAborted();
+      this.requireUser(user);
+      if (receipt.loggedOut) this.control.revokeUserContext(user);
+      return receipt;
+    }, user);
+  }
   startAuthorization(
     owner: string,
     user: string,

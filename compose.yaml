@@ -22,13 +22,13 @@ services:
       ZEN_KNOWLEDGE_FILE: ${ZEN_KNOWLEDGE_FILE:-}
       ZEN_FIX_TARGETS_FILE: ${ZEN_FIX_TARGETS_FILE:-}
       ZEN_GITHUB_TOKEN_FILE: ${ZEN_GITHUB_TOKEN_FILE:-}
-      ZEN_GRAFANA_URL: ${ZEN_GRAFANA_URL:-https://grafana.financifyx.com}
+      ZEN_GRAFANA_URL: ${ZEN_GRAFANA_URL:-}
       ZEN_GRAFANA_TOKEN_FILE: /run/secrets/grafana_token
-      ZEN_LOKI_PROD_UID: ${ZEN_LOKI_PROD_UID:-aeczyoczsuby8f}
-      ZEN_AUDIT_SERVICES: ${ZEN_AUDIT_SERVICES:-hermes-arke,hermes-livechat,hermes-email}
-      ZEN_SENTRY_URL: ${ZEN_SENTRY_URL:-https://sentry.financifyx.com}
-      ZEN_SENTRY_ORG: ${ZEN_SENTRY_ORG:-sentry}
-      ZEN_SENTRY_PROJECTS: ${ZEN_SENTRY_PROJECTS:-13,47}
+      ZEN_LOKI_PROD_UID: ${ZEN_LOKI_PROD_UID:-}
+      ZEN_AUDIT_SERVICES: ${ZEN_AUDIT_SERVICES:-}
+      ZEN_SENTRY_URL: ${ZEN_SENTRY_URL:-}
+      ZEN_SENTRY_ORG: ${ZEN_SENTRY_ORG:-}
+      ZEN_SENTRY_PROJECTS: ${ZEN_SENTRY_PROJECTS:-}
       ZEN_SENTRY_TOKEN_FILE: /run/secrets/sentry_token
       ZEN_HOST_AGENT_URL: ${ZEN_HOST_AGENT_URL:-http://host.docker.internal:8791}
       ZEN_HOST_AGENT_TOKEN_FILE: /run/secrets/host_agent_token

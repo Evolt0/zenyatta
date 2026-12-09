@@ -46,7 +46,10 @@ export class LiveFeed {
       try { this.persist(event); } catch {}
     }
     this.trim();
-    for (const w of this.watchers) if (w.user === user && w.chat === chat) w.emit(event);
+    for (const w of this.watchers) if ((w.user === user || w.user === '') && w.chat === chat) w.emit(event);
+  }
+  get tail() {
+    return this.seq;
   }
   watch(user: string, chat: string, after: number, emit: (e: LiveEvent) => void) {
     this.trim();
@@ -60,7 +63,7 @@ export class LiveFeed {
         text: '连接中断，部分历史消息不可用。',
       });
     for (const e of this.events)
-      if (e.user === user && e.chat === chat && (after > this.seq || e.seq > after)) emit(e);
+      if ((e.user === user || user === '') && e.chat === chat && (e.seq > after)) emit(e);
     const watcher = { user, chat, emit };
     this.watchers.add(watcher);
     return () => {
@@ -70,7 +73,8 @@ export class LiveFeed {
   forget(user: string, chat?: string) {
     this.events = this.events.filter((e) => e.user !== user || (chat !== undefined && e.chat !== chat));
     for (const w of this.watchers)
-      if (w.user === user && (!chat || w.chat === chat)) {
+      if ((w.user === user || w.user === '') && (!chat || w.chat === chat)) {
+        if (w.user === '') continue; // Group streams have no personal context to revoke.
         w.emit({
           seq: ++this.seq,
           user,

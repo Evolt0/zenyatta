@@ -197,7 +197,7 @@
               <div>
                 <p class="eyebrow"><i></i> PROJECT ACCESS</p>
                 <h1>项目授权</h1>
-                <p>按用户分配本机项目。目录始终只读，模型外发默认关闭。</p>
+                <p>启用后的项目对所有单聊用户和获准群聊开放只读查询。目录始终只读，模型外发默认关闭。</p>
               </div>
               <button id="addProject">＋ 添加项目</button>
             </div>
@@ -221,7 +221,7 @@ ZEN_PROJECT_NAME=orders</pre>
                   <pre>docker compose config -q &amp;&amp; docker compose up -d</pre>
                 </li>
                 <li><strong>在控制台选择目录并授权</strong>
-                  <p>点击“添加项目”，从下列只读候选中选择目录、启用项目并勾选获准用户，最后保存。挂载本身不会授予任何人访问权限；向外部模型发送片段需另行允许。</p>
+                  <p>点击“添加项目”，从下列只读候选中选择目录并启用，最后保存。启用即对所有单聊用户和获准群聊开放只读查询；向外部模型发送片段需另行允许。</p>
                   <ul id="folders"></ul>
                 </li>
               </ol>
@@ -232,7 +232,7 @@ ZEN_PROJECT_NAME=orders</pre>
               <div>
                 <p class="eyebrow"><i></i> CONVERSATIONS</p>
                 <h1>实时会话</h1>
-                <p>已启用用户的实际单聊；保留最近 30 天历史，左侧切换用户。</p>
+                <p>单聊与群聊的实际消息；保留最近 30 天历史，左侧切换会话，可停止该会话的机器人回复。</p>
               </div>
             </div>
             <div class="panel conversation-panel">
@@ -244,12 +244,13 @@ ZEN_PROJECT_NAME=orders</pre>
                 <aside class="conversation-sidebar">
                   <div class="conversation-sidebar-head"><strong>会话</strong><span class="badge" id="streamStatus" role="status">未连接</span></div>
                   <div id="conversationList" class="conversation-list"></div>
-                  <p id="conversationEmpty" class="hint" hidden>还没有可查看的单聊。</p>
+                  <p id="conversationEmpty" class="hint" hidden>还没有可查看的会话。</p>
                 </aside>
                 <section class="conversation-main">
                   <header class="conversation-head">
                     <div><strong id="conversationTitle">选择会话</strong><small id="conversationMeta"></small></div>
                     <button id="retry" class="quiet" hidden>重新连接</button>
+                    <button id="stopSession" class="quiet remove" hidden>停止本会话回复</button>
                   </header>
                   <div class="conversation-body">
                     <p id="streamNote" class="hint">请选择左侧的会话。</p>
@@ -303,12 +304,20 @@ ZEN_PROJECT_NAME=orders</pre>
                 <form id="hostAgentForm">
                   <fieldset id="hostAgentFields" class="settings-fields">
                     <div id="hostAgentUsers" class="access-stack"></div>
-                    <p class="hint">只有勾选的已启用用户可以在单聊里使用 /work；还需要在项目授权中给该用户授权项目。</p>
+                    <p class="hint">只有勾选的已启用用户可以在单聊里使用 /work；目标项目须已在“项目授权”中启用。</p>
                     <div class="settings-actions"><button id="saveHostAgent" type="submit">保存授权</button></div>
                   </fieldset>
                 </form>
                 <p id="hostAgentResult" class="settings-result" role="status" hidden></p>
-                <p class="settings-foot">命令：<code>/work omp &lt;项目目录&gt; &lt;任务&gt;</code> 或 <code>/work agy &lt;项目目录&gt; &lt;任务&gt;</code>。发送后直接执行；仅限上方授权的用户和已授权项目。发送 /stop [任务ID] 可停止。</p>
+                <p class="settings-foot">命令：<code>/work omp &lt;项目目录&gt; &lt;任务&gt;</code> 或 <code>/work agy &lt;项目目录&gt; &lt;任务&gt;</code>。提交后在宿主后台执行，立即返回任务号；仅限上方授权的用户和已启用项目。<code>/work list</code>、<code>/work status &lt;ID&gt;</code>、<code>/work logs &lt;ID&gt;</code>、<code>/stop &lt;ID&gt;</code> 可查询或停止。</p>
+              </section>
+              <section class="panel work-panel" aria-labelledby="workJobsHeading">
+                <header class="panel-head"><div><p class="eyebrow">02 / TASKS</p><h2 id="workJobsHeading">任务与日志</h2></div><button id="refreshWorkJobs" class="quiet" type="button">刷新</button></header>
+                <div class="work-body">
+                  <p class="hint">任务在宿主后台执行；刷新或断线不取消。输出按偏移读取，服务重启后的旧任务标记为结果待核对。</p>
+                  <div id="workJobList" class="access-stack"></div>
+                  <pre id="workLog" class="settings-result" hidden></pre>
+                </div>
               </section>
             </div>
           </section>
@@ -383,8 +392,9 @@ ZEN_PROJECT_NAME=orders</pre>
                         <label class="check"><input id="authDoc" type="checkbox" name="scope" value="doc" />文档</label>
                         <label class="check"><input id="authTask" type="checkbox" name="scope" value="task" />任务</label>
                       </fieldset>
-                      <div class="settings-actions"><button id="startAuth" type="submit">发起个人授权</button>
-                        <button id="verifyAuth" type="button" class="quiet">检查已存绑定</button></div>
+                      <div class="settings-actions"><button id="startAuth" type="submit">发起或重新授权</button>
+                        <button id="verifyAuth" type="button" class="quiet">检查已存绑定</button>
+                        <button id="revokeAuth" type="button" class="quiet remove">撤销本地授权</button></div>
                     </fieldset>
                   </form>
                   <div id="authJob" class="auth-job" hidden>
@@ -441,7 +451,7 @@ ZEN_PROJECT_NAME=orders</pre>
           <option value="selected">仅在指定群回复</option>
           <option value="all">在机器人已加入的所有群回复</option>
         </select></label>
-        <p class="hint">不要求发言人在单聊名单内。仅回应真正 @ 本机器人的消息，在原群无状态作答，不使用工具或个人数据。</p>
+        <p class="hint">不要求发言人在单聊名单内。仅回应真正 @ 本机器人的消息，结合本群最近对话在原群作答，可只读查询已启用项目；不使用私人资料。</p>
         <div id="groupSelection" class="access-stack" hidden>
           <fieldset><legend>指定群 · 保存后生效</legend><div id="selectedChats"></div></fieldset>
           <div id="groupDirectory" class="directory"></div>
@@ -459,14 +469,10 @@ ZEN_PROJECT_NAME=orders</pre>
       <form id="projectForm">
         <p class="eyebrow">PROJECT ACCESS</p>
         <h2 id="projectTitle">添加项目</h2>
-        <p class="hint">第 1 步：先在宿主机将单个项目只读挂载到 /projects 下。第 2 步：在这里选择候选目录、指定获准用户并保存。未挂载的目录不能授权。</p>
+        <p class="hint">第 1 步：先在宿主机将单个项目只读挂载到 /projects 下。第 2 步：在这里选择候选目录并启用。启用后所有单聊用户和获准群聊都可只读查询；未挂载的目录不能启用。</p>
         <label>已挂载的目录<select name="folder" required></select></label
         ><label>显示名称<input name="label" required maxlength="100" autocomplete="off" /></label
         ><label class="check"><input name="enabled" type="checkbox" />启用项目</label>
-        <fieldset>
-          <legend>可访问的用户</legend>
-          <div id="assignees"></div>
-        </fieldset>
         <label class="check"><input name="external" type="checkbox" />允许向外部模型发送必要片段</label>
         <p class="hint">默认不允许。撤权无法收回已经发往模型或飞书的内容。</p>
         <p class="error" role="alert" hidden></p>

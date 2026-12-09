@@ -8,7 +8,7 @@
 - 时间使用 `ZEN_ZONE`（默认 `Asia/Shanghai`）；跨天或休眠唤醒后，只要当天未执行且已过设定时间，会补跑一次。
 - 网页「立即运行」直接触发，不等下一次检查；「停止任务」会关闭每日启用并中止正在进行的查询。
 - 执行状态写回 `/data/control.sqlite` 的 `audit_task` 表；页面显示 `调度器在线/未连接` 和上次执行结果。
-- 报告只包含：Sentry 24 小时未解决 Issue、`hermes-arke` / `hermes-livechat` / `hermes-email` 的近 1 小时 `error/fatal/panic/critical` 日志样本、数据边界。**不查询 test，不修改代码。**
+- 报告只包含：Sentry 24 小时未解决 Issue、`ZEN_AUDIT_SERVICES` 配置的各服务近 1 小时 `error/fatal/panic/critical` 日志样本、数据边界。**不查询 test，不修改代码。**
 
 ## 配置
 
@@ -25,10 +25,10 @@
 
 | 变量 | 默认/来源 | 说明 |
 | --- | --- | --- |
-| `ZEN_GRAFANA_URL` | `https://grafana.financifyx.com` | Grafana 根地址 |
+| `ZEN_GRAFANA_URL` | 无默认；本部署在 `.env` 配置 | Grafana 根地址 |
 | `ZEN_GRAFANA_TOKEN_FILE` | `/run/secrets/grafana_token` | 只读服务账号令牌文件 |
-| `ZEN_LOKI_PROD_UID` | `aeczyoczsuby8f` | prod Loki 数据源 UID |
-| `ZEN_AUDIT_SERVICES` | `hermes-arke,hermes-livechat,hermes-email` | 逗号分隔的 prod `service_name` |
+| `ZEN_LOKI_PROD_UID` | 无默认；本部署在 `.env` 配置 | prod Loki 数据源 UID |
+| `ZEN_AUDIT_SERVICES` | 无默认；本部署在 `.env` 配置 | 逗号分隔的 prod `service_name`；模型提示词中的服务白名单随此配置 |
 | `NODE_EXTRA_CA_CERTS` | `/run/secrets/grafana_ca` | Grafana 使用的本机 CA |
 
 令牌和 CA 通过 Compose secrets 注入，见 `compose.override.yaml`：
@@ -44,9 +44,9 @@ services:
 
 secrets:
   grafana_token:
-    file: /Users/mac/.config/grafana-mcp/token
+    file: /absolute/path/to/grafana/token
   grafana_ca:
-    file: /opt/homebrew/etc/openssl@4/cert.pem
+    file: /absolute/path/to/ca/cert.pem
 ```
 
 `compose.override.yaml` 已按本机路径配好；换机器时同步改两个 `file`。令牌不会进入镜像、仓库或日志。
@@ -83,7 +83,7 @@ Sentry 与 Grafana 一样使用只读 secret 文件，不读容器里的 macOS �
 
 ```sh
 security find-generic-$(printf 'pass%s' 'word') \
-  -s 'sentry-readonly:https://sentry.financifyx.com' \
+  -s 'sentry-readonly:https://sentry.example.com' \
   -a sentry -w > ~/.config/sentry-readonly/token
 chmod 600 ~/.config/sentry-readonly/token
 ```

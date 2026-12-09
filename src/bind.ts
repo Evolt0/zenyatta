@@ -2,7 +2,7 @@ import { makeFeishuSettings, operatorBot, operatorUser } from './feishu-settings
 import type { FeishuConfig } from './feishu.ts';
 import { SettingsError } from './settings-contracts.ts';
 
-const usage = '用法：node src/bind.ts bot <app_id> | user <open_id> calendar,doc,task | verify <open_id>。bot/user 从非终端标准输入读取应用密钥；只选择所需授权。';
+const usage = '用法：node src/bind.ts bot <app_id> | user <open_id> calendar,doc,task | verify <open_id> | scopes <open_id> | revoke <open_id>。bot/user 从非终端标准输入读取应用密钥；只选择所需授权。';
 
 async function bind() {
   process.umask(0o077);
@@ -17,6 +17,16 @@ async function bind() {
     if (command === 'verify' && !selected) {
       await makeFeishuSettings(cfg).verifyUser(id,signal);
       process.stdout.write('绑定已核验（实际用户和租户一致）。\n'); return;
+    }
+    if (command === 'scopes' && !selected) {
+      const status = await makeFeishuSettings(cfg).scopes(id,signal);
+      process.stdout.write(JSON.stringify(status) + '\n'); return;
+    }
+    if (command === 'revoke' && !selected) {
+      const receipt = await makeFeishuSettings(cfg).revoke(id,signal);
+      process.stdout.write(receipt.loggedOut
+        ? '本地用户授权已删除。lark-cli 1.0.100 无法报告上游撤权结果；请在飞书授权管理中核对服务端授权。\n'
+        : '本地用户授权已删除。lark-cli 1.0.100 无法报告上游撤权结果；请在飞书授权管理中核对服务端授权。\n'); return;
     }
     if (command !== 'user' && command !== 'bot') throw new Error(usage);
     if (process.stdin.isTTY) throw new SettingsError(400,'拒绝在回显的终端读取应用密钥，请通过管道或受保护文件传入。');

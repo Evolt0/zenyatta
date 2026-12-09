@@ -11,9 +11,11 @@ async function fixture(t: TestContext) {
   const state: Snapshot = { active: 0, mode: 'stopped', connector: 'disconnected', model: 'local', candidates: ['repo'], projects: [],
     blockedMounts: ['writable'], groupPolicy: {mode:'off',chats:[]},
     users: [{ id: 'alice', label: '甲', enabled: true }, { id: 'bob', label: '乙', enabled: true }],
-    sessions: [{ user: 'alice', chat: 'a', time: 100 }, { user: 'bob', chat: 'b', time: 100 }] };
+    sessions: [{ user: 'alice', chat: 'a', time: 100 }, { user: 'bob', chat: 'b', time: 100 }],
+    groupSessions: [{ chat: 'oc_team', name: '团队群', time: 100 }], feedSeq: 7 };
   const watchers = new Set<(event: LiveEvent) => void>();
   const audit: string[][] = [];
+  const stops: string[][] = [];
   let task: AuditTaskView = { enabled: false, time: '09:50', chat: '', runSeq: 0, stopSeq: 0, lastRun: 0, lastStatus: '', lastReport: '', heartbeat: 0 };
   const port: AdminPort = {
     async snapshot() { return state; },
@@ -27,7 +29,10 @@ async function fixture(t: TestContext) {
     requestAuditRun() { task = { ...task, runSeq: task.runSeq + 1 }; return { ...task }; },
     stopAuditTask() { task = { ...task, enabled: false, stopSeq: task.stopSeq + 1 }; return { ...task }; },
     hostAgentUsers() { return []; }, setHostAgentUsers(users) { return users; }, hostAgentEnabled() { return true; },
+    async workJobs() { return []; }, async workLogs(id, offset) { return { id, offset, next:0, total:0, output:'', truncated:false }; },
+    async cancelWork(id) { return { id, owner:'', project:'orders', agent:'omp', state:'canceled', createdAt:0, summary:'' }; },
     history() { return []; },
+    stopSession(user, chat) { stops.push([user, chat]); return 1; },
     stop() { state.mode = 'stopping'; }, resume() { state.mode = 'running'; },
     watch(user, chat, after, emit) {
       if (after && after < 8) emit({ user, chat, seq: 7, time: 100, kind: 'gap', text: '记录已过期' });
@@ -57,7 +62,7 @@ async function fixture(t: TestContext) {
     const header = res.headers.get('set-cookie'); assert.ok(header); assert.match(header, /HttpOnly/); assert.match(header, /SameSite=Strict/);
     assert.doesNotMatch(header, /fixture/); return header.split(';')[0]!;
   }
-  return { origin, state, api, login, watchers, audit, settings:runtime.settings };
+  return { origin, state, api, login, watchers, audit, stops, settings:runtime.settings };
 }
 
 test('dashboard, state and SSE require a local authenticated origin; forged admin actions do not execute', async t => {
@@ -90,13 +95,12 @@ test('authenticated CRUD, restricted folders, external opt-in and deliberate res
   const user = { id: 'carol', label: '丙', enabled: false };
   assert.equal((await command('PUT', 'users', user)).status, 200);
   assert.equal((await command('PUT', 'users', { ...user, enabled: true })).status, 200);
-  const project = { folder: 'repo', label: '示例', enabled: true, users: ['carol'] };
+  const project = { folder: 'repo', label: '示例', enabled: true };
   assert.equal((await command('PUT', 'projects', { ...project, folder: '/home' })).status, 400);
-  assert.equal((await command('PUT', 'projects', { ...project, users: ['unknown'] })).status, 400);
   assert.equal((await command('PUT', 'projects', project)).status, 200); assert.deepEqual(state.projects, [{ ...project, external: false }]);
-  assert.equal((await command('PUT', 'projects', { ...project, external: true, users: ['bob'] })).status, 200);
+  assert.equal((await command('PUT', 'projects', { ...project, external: true })).status, 200);
   const snapshot = await (await api('/api/snapshot', 'GET', undefined, cookie)).json() as Snapshot;
-  assert.deepEqual(snapshot.projects, [{ ...project, external: true, users: ['bob'] }]);
+  assert.deepEqual(snapshot.projects, [{ ...project, external: true }]);
   assert.deepEqual(snapshot.users.find(u => u.id === user.id), { ...user, enabled: true });
   assert.equal((await command('DELETE', 'projects', { folder: 'repo' })).status, 200);
   assert.equal((await command('DELETE', 'users', { id: user.id })).status, 200);
@@ -156,6 +160,35 @@ test('streams isolate users and chats, replay gaps and delivery status, and clos
   assert.doesNotMatch(JSON.stringify(audit), /A-only|B-only|fixture secret/);
 });
 
+test('group streams replay every member chat-wide; stop-session requires auth and targets one conversation', async t => {
+  const { api, login, watchers, stops } = await fixture(t); const cookie = await login();
+  assert.equal((await api('/api/events?chat=oc_unknown', 'GET', undefined, cookie)).status, 404);
+  assert.equal((await api('/api/history?chat=oc_unknown', 'GET', undefined, cookie)).status, 404);
+  const history = await api('/api/history?chat=oc_team', 'GET', undefined, cookie);
+  assert.equal(history.status, 200);
+  const stream = await api('/api/events?chat=oc_team', 'GET', undefined, cookie);
+  assert.match(stream.headers.get('content-type')!, /^text\/event-stream/);
+  for (const emit of watchers) {
+    emit({ seq: 8, user: 'alice', chat: 'oc_team', kind: 'user', text: '甲的问题', time: 200 });
+    emit({ seq: 9, user: 'bob', chat: 'oc_team', kind: 'sent', text: '群回答', time: 201 });
+    emit({ seq: 10, user: 'alice', chat: 'a', kind: 'sent', text: '私聊回答', time: 202 });
+  }
+  // Disabling a DM user must not close group streams.
+  assert.equal((await api('/api/users', 'PUT', { id: 'alice', label: '甲', enabled: false }, cookie)).status, 200);
+  for (const emit of watchers) emit({ seq: 11, user: 'bob', chat: 'oc_team', kind: 'user', text: '后续问题', time: 203 });
+  assert.equal((await api('/api/logout', 'POST', {}, cookie)).status, 200);
+  const body = await stream.text();
+  assert.match(body, /甲的问题/); assert.match(body, /群回答/); assert.match(body, /后续问题/);
+  assert.doesNotMatch(body, /私聊回答/);
+  assert.equal((await api('/api/stop-session', 'POST', { user: 'alice', chat: 'a' })).status, 401);
+  const cookie2 = await login();
+  const stopped = await api('/api/stop-session', 'POST', { user: 'alice', chat: 'a' }, cookie2);
+  assert.equal(stopped.status, 200); assert.deepEqual(await stopped.json(), { stopped: 1 });
+  const groupStop = await api('/api/stop-session', 'POST', { chat: 'oc_team' }, cookie2);
+  assert.equal(groupStop.status, 200);
+  assert.deepEqual(stops, [['alice', 'a'], ['', 'oc_team']]);
+});
+
 test('login input is bounded and repeated guesses are rate-limited', async t => {
   const { api } = await fixture(t);
   assert.equal((await api('/api/login', 'POST', { password: 'x'.repeat(65536) })).status, 413);
@@ -200,14 +233,14 @@ test('directory browsing is not private admission; group policy stays independen
   assert.deepEqual(state.groupPolicy,policy);
 });
 
-test('blocked or removed mounts cannot be enabled but old grants can still be switched off', async t => {
+test('blocked or removed mounts cannot be enabled but old projects can still be switched off', async t => {
   const {api,login,state}=await fixture(t); const cookie=await login();
-  const rule={folder:'repo',label:'原项目',enabled:true,external:false,users:['alice']};
+  const rule={folder:'repo',label:'原项目',enabled:true,external:false};
   assert.equal((await api('/api/projects','PUT',rule,cookie)).status,200);
   state.candidates=[];state.blockedMounts=['repo'];
   assert.equal((await api('/api/projects','PUT',rule,cookie)).status,400);
-  assert.equal((await api('/api/projects','PUT',{...rule,enabled:false,users:[]},cookie)).status,200);
-  assert.deepEqual(state.projects[0].users,[]);assert.equal(state.projects[0].enabled,false);
+  assert.equal((await api('/api/projects','PUT',{...rule,enabled:false},cookie)).status,200);
+  assert.equal(state.projects[0].enabled,false);
 });
 
 test('request headers, safe errors and stdout agree across directory reads without logging identifiers', async t => {

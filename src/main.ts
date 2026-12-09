@@ -16,6 +16,7 @@ import { Settings } from './settings.ts';
 import { makeModelSettings } from './model-settings.ts';
 import { makeFeishuSettings } from './feishu-settings.ts';
 import { AuditRunner } from './audit-runner.ts';
+import { BriefingRunner } from './briefing.ts';
 import { HostAgent } from './host-agent.ts';
 
 process.umask(0o077);
@@ -84,17 +85,17 @@ const store = new Store(join(data, 'control.sqlite'), tenant);
 const installed = await bots.view([]);
 if (installed.bound && tenant) store.pinBot(tenant, installed.appId);
 const audit = new AuditRunner(store, {
-  url: (env.ZEN_GRAFANA_URL || 'https://grafana.financifyx.com').replace(/\/+$/, ''),
+  url: (env.ZEN_GRAFANA_URL || '').replace(/\/+$/, ''),
   tokenFile: env.ZEN_GRAFANA_TOKEN_FILE || '/run/secrets/grafana_token',
-  lokiUid: env.ZEN_LOKI_PROD_UID || 'aeczyoczsuby8f',
-  services: (env.ZEN_AUDIT_SERVICES || 'hermes-arke,hermes-livechat,hermes-email')
+  lokiUid: env.ZEN_LOKI_PROD_UID || '',
+  services: (env.ZEN_AUDIT_SERVICES || '')
     .split(',').map((value) => value.trim()).filter(Boolean),
   zone,
   reportDir: join(data, 'audit'),
   sentry: {
-    url: (env.ZEN_SENTRY_URL || 'https://sentry.financifyx.com').replace(/\/+$/, ''),
-    org: env.ZEN_SENTRY_ORG || 'sentry',
-    projects: (env.ZEN_SENTRY_PROJECTS || '13,47').split(',').map((value) => value.trim()).filter(Boolean),
+    url: (env.ZEN_SENTRY_URL || '').replace(/\/+$/, ''),
+    org: env.ZEN_SENTRY_ORG || '',
+    projects: (env.ZEN_SENTRY_PROJECTS || '').split(',').map((value) => value.trim()).filter(Boolean),
     tokenFile: env.ZEN_SENTRY_TOKEN_FILE || '/run/secrets/sentry_token',
   },
 });
@@ -124,6 +125,9 @@ const setup: ControlSetup = {
   ),
 };
 const control = new Control(setup);
+const briefing = new BriefingRunner({ store, feishu, zone, allowed: () => control.acceptsWork() });
+setup.briefing = briefing;
+briefing.start();
 audit.start();
 const http = createAdminServer(control, password, new Settings(control, setup, models, bots));
 http.listen(port, bind, () => console.info(`Zenyatta 管理台已启动，助手默认停用。管理端口 ${port}。`));

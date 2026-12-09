@@ -96,7 +96,7 @@ test('verified mentions in selected groups need no DM permission or private anch
   const asked: string[] = [];
   const f = fixture(t, async (_c, turn) => {
     assert.equal(turn.purpose, 'group');
-    assert.deepEqual(turn.history, []);
+    assert.deepEqual(turn.history.map((h) => h.text).filter((text) => text.includes('群内问题')), []);
     assert.equal(turn.context, '');
     asked.push(turn.message);
     return '答';

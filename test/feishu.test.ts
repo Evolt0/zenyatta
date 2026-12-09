@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { makeFeishu, receiveKey, verifyBot } from '../src/feishu.ts';
@@ -26,7 +26,8 @@ async function fixture(t: TestContext) {
   await mkdir(bot); await mkdir(home,{recursive:true}); await writeFile(join(userDir,'active'),'g-ABC123');
   // Black-box subprocess, never contacts Feishu; the ONLY injected input is bin
   // and a disposable credential root. Do not inherit host profiles or tokens.
-  await writeFile(bin, `#!${process.execPath}\nconst fs=require('node:fs'),p=require('node:path');
+  await writeFile(bin, `#!${await realpath(process.execPath)}
+const fs=require('node:fs'),p=require('node:path');
 const a=process.argv.slice(2),root=__dirname,i=a.at(-1),mode=fs.existsSync(p.join(root,'mode'))?fs.readFileSync(p.join(root,'mode'),'utf8'):'';
 fs.appendFileSync(p.join(root,'calls'),JSON.stringify({a,home:process.env.HOME,config:process.env.LARKSUITE_CLI_CONFIG_DIR,data:process.env.LARKSUITE_CLI_DATA_DIR})+'\\n');
 const send=d=>console.log(JSON.stringify({ok:true,identity:i,data:d,_notice:'not model input'}));
@@ -34,6 +35,8 @@ if(a[2]==='/open-apis/authen/v1/user_info')send({open_id:mode==='wrong-user'?'ou
 else if(a[2]==='/open-apis/tenant/v2/tenant/query' && mode==='query-failed'){console.error('sensitive-cli-detail');process.exit(1)}
 else if(a[2]==='/open-apis/tenant/v2/tenant/query')send({tenant:{tenant_key:${JSON.stringify(tenant)}}});
 else if(a[2]==='/open-apis/bot/v3/info')send({open_id:'ou_bot'});
+else if(a[0]==='auth' && a[1]==='status'){console.log(JSON.stringify({identities:{user:{openId:${JSON.stringify(user)},scope:'offline_access search:docs:read task:task:read task:task:write',tokenStatus:mode==='expired'?'expired':'valid',status:mode==='expired'?'missing':mode==='invalid-token'?'verify_failed':'ready',available:mode!=='expired'&&mode!=='invalid-token',verified:mode!=='expired'&&mode!=='invalid-token'}}}))}
+else if(a[0]==='auth' && a[1]==='logout'){if(mode==='logout-failed'){console.error('secret logout diagnostic');process.exit(1)}console.log(JSON.stringify({ok:true,loggedOut:true}))}
 else if(a[0]==='config' && a[1]==='init'){if(fs.readFileSync(0,'utf8').trim()!=='fixture-only')process.exit(1);console.log('{}')}
 else if(a[0]==='auth' && a[1]==='login'){
  console.log(JSON.stringify({event:'device_authorization',verification_uri_complete:'https://accounts.feishu.cn/oauth/v1/device/verify?user_code=fixture'}));
@@ -49,9 +52,14 @@ else if(a[0]==='event'&&a[1]==='consume'){
  process.stdin.resume(); process.stdin.on('end',()=>process.exit());
  for(const m of events)console.log(JSON.stringify(m));
 } else if(a[1]==='stop')console.log('{}');
-else if(a[0]==='im') {fs.writeFileSync(p.join(root,'reply'),fs.readFileSync(0));send({message_id:'om_reply',chat_id:${JSON.stringify(chat)}})}
+else if(a[0]==='api' && /^\\/open-apis\\/im\\/v1\\/chats\\/oc_/.test(a[2]))send({chat_mode:mode==='group-chat'?'group':'p2p',p2p_target_id:${JSON.stringify(user)},name:mode==='unnamed'?'':mode==='dirty-name'?'bad\\u0007name':'研发一群'});
+else if(a[0]==='im') {fs.writeFileSync(p.join(root,'reply'),fs.readFileSync(0));send({message_id:a[1]==='+messages-send'?'om_brief':'om_reply',chat_id:${JSON.stringify(chat)}})}
 else if(a[0]==='calendar')send(mode==='empty'?[]:[{summary:'Review',start_time:{datetime:${JSON.stringify(start)}},end_time:{datetime:${JSON.stringify(end)}},description:'private notes',attendees:['not needed']}]);
+else if(a[0]==='docs'&&a[1]==='+search')send({has_more:true,page_token:'doc-next',results:[{title_highlighted:'<h>Review</h> notes',summary_highlighted:'Private <hb>summary</hb>',result_meta:{doc_types:'docx',url:'https://a.feishu.cn/docx/record',update_time_iso:${JSON.stringify(end)}},private_comment:'not returned'}]});
 else if(a[0]==='docs'){if(mode==='hang'){fs.writeFileSync(p.join(root,'pid'),String(process.pid));require('node:net').connect(p.join(root,'ready.sock'))}else send({document:{content:a[a.indexOf('--doc')+1].endsWith('#share-section')?'Selected action':'Action B',reference_map:{comments:'unrelated private comment'}}})}
+else if(a[0]==='task'&&a[1]==='+get-my-tasks')send({has_more:true,page_token:'task-next',items:[{guid:${JSON.stringify(guid)},summary:'First follow-up',completed:false,due_at:${JSON.stringify(end)},url:'https://a.feishu.cn/todo/task',private:'not returned'}]});
+else if(a[0]==='task'&&a[1]==='+update')send({updated_fields:['summary','due'],tasks:[{guid:${JSON.stringify(guid)},confirmed:{summary:'Updated follow-up',due:{timestamp:'1770000000000'}}}]});
+else if(a[0]==='task'&&a[1]==='+complete')send({guid:${JSON.stringify(guid)},status:'done',completed_at:'1770000000000',already_completed:false});
 else if(a[0]==='task'){if(mode==='ambiguous'){console.error('secret diagnostic from provider');process.exit(1)}else if(mode==='no-id')send({url:'unverified'});else send({guid:${JSON.stringify(guid)}})}
 else process.exit(2);
 `,{mode:0o700});
@@ -107,6 +115,19 @@ test('uses sender context, returns only relevant agenda/doc data, and requires a
   await assert.rejects(f.cli.reply({...message,direct:false,mentioned:false},'群回复',signal));
 });
 
+test('chatName reads the bot-visible group title, sanitizing control characters and blanks', async t => {
+  const f = await fixture(t);
+  assert.equal(await f.cli.chatName!(chat, signal), '研发一群');
+  const calls = await f.calls();
+  assert.deepEqual(calls.at(-1)!.a, ['api', 'GET', '/open-apis/im/v1/chats/oc_chat', '--as', 'bot']);
+  assert.equal(calls.at(-1)!.home, f.bot);
+  await f.mode('unnamed');
+  assert.equal(await f.cli.chatName!(chat, signal), undefined);
+  await f.mode('dirty-name');
+  assert.equal(await f.cli.chatName!(chat, signal), undefined);
+  await assert.rejects(f.cli.chatName!('../wrong', signal));
+});
+
 test('never substitutes a user, borrows bot auth, or executes across tenants',async t=>{
   const f=await fixture(t);
   for(const mode of ['wrong-user','wrong-tenant']){
@@ -143,6 +164,38 @@ test('abort waits for the specific CLI process to exit and never returns a stale
   await started;
   const pid = await readFile(join(f.root,'pid'),'utf8');
   stop.abort(); await done; assert.throws(()=>process.kill(Number(pid),0),{code:'ESRCH'});
+});
+
+test('document search and own-task operations use fixed argument shapes and filtered receipts',async t=>{
+  const f=await fixture(t);
+  assert.ok(f.cli.searchDocuments && f.cli.listTasks && f.cli.updateTask && f.cli.completeTask);
+  assert.deepEqual(await f.cli.searchDocuments(user,'Review notes',signal),{
+    hasMore:true,pageToken:'doc-next',items:[{title:'Review notes',summary:'Private summary',type:'docx',url:'https://a.feishu.cn/docx/record',updatedAt:end}]});
+  assert.deepEqual(await f.cli.listTasks(user,{query:'follow-up',dueEnd:end},signal),{
+    hasMore:true,pageToken:'task-next',items:[{guid,title:'First follow-up',completed:false,due:end,url:'https://a.feishu.cn/todo/task'}]});
+  assert.deepEqual(await f.cli.updateTask(user,guid,{title:'Updated follow-up',due:end},signal),{
+    guid,confirmed:{summary:'Updated follow-up',due:{timestamp:'1770000000000'}}});
+  assert.deepEqual(await f.cli.completeTask(user,guid,signal),{guid,confirmed:{},alreadyCompleted:false});
+  await assert.rejects(f.cli.searchDocuments(user,'x'.repeat(31),signal));
+  await assert.rejects(f.cli.updateTask(user,'t104121',{title:'Wrong target'},signal));
+  await assert.rejects(f.cli.completeTask(user,guid+',b4285712-2295-49d7-a361-b4690918cf45',signal));
+  const calls=(await f.calls()).filter(c=>c.a[0]==='docs'||c.a[0]==='task');
+  assert.deepEqual(calls[0]?.a,['docs','+search','--query','Review notes','--page-size','20','--format','json','--as','user']);
+  assert.deepEqual(calls[1]?.a,['task','+get-my-tasks','--complete','false','--page-limit','5','--format','json','--query','follow-up','--due-end',end,'--as','user']);
+  assert.deepEqual(calls[2]?.a,['task','+update','--task-id',guid,'--format','json','--summary','Updated follow-up','--due',end,'--as','user']);
+  assert.deepEqual(calls[3]?.a,['task','+complete','--task-id',guid,'--format','json','--as','user']);
+});
+
+test('morning brief validates an existing private chat before sending through stdin',async t=>{
+  const f=await fixture(t), body='# Morning brief\n- First follow-up';
+  assert.ok(f.cli.sendPrivateMessage);
+  await f.cli.sendPrivateMessage(user,chat,body,'morning-2026-06-12',signal);
+  assert.equal(await readFile(join(f.root,'reply'),'utf8'),body);
+  const calls=await f.calls();
+  assert.deepEqual(calls[0]?.a,['api','GET',`/open-apis/im/v1/chats/${chat}`,'--as','bot']);
+  assert.deepEqual(calls[1]?.a,['im','+messages-send','--chat-id',chat,'--markdown','-','--idempotency-key','morning-2026-06-12','--as','bot']);
+  await f.mode('group-chat'); await assert.rejects(f.cli.sendPrivateMessage(user,chat,body,'morning-next',signal));
+  assert.equal((await f.calls()).length,3);
 });
 
 test('terminal binding discovers the tenant without ZEN_TENANT and never activates a different OAuth user',async t=>{

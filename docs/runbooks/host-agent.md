@@ -6,16 +6,15 @@
 
 - 宿主已安装 `omp`、`agy`，并且对应账号已登录。`agy` 当前若未登录会返回认证链接，需先在宿主完成登录。
 - 宿主桥运行在本机 `127.0.0.1:8791`，容器通过 `host.docker.internal` 访问。
-- 宿主项目路径在 `ops/host-agent/start.sh` 的 `ZEN_HOST_AGENT_PROJECTS` 中显式列出，默认：
-  - `hermes` → `/Users/mac/work/hermes`
-  - `hermes-arke` → `/Users/mac/work/hermes-arke`
+- 宿主项目路径必须显式配置，脚本不再内置任何默认：设置 `ZEN_HOST_AGENT_PROJECTS` 环境变量，或写入 `~/.config/zenyatta/host-agent-projects.json`（JSON：`{"目录名":"宿主绝对路径"}`）。两者都缺省时脚本报错退出。示例：
+  - `orders` → `/absolute/path/to/orders`
 
 ## 启动宿主桥
 
 在正常桌面终端执行一次：
 
 ```sh
-cd /Users/mac/work/zenyatta
+cd /path/to/zenyatta
 mkdir -p ~/.local/state/zenyatta-host-agent
 nohup sh ops/host-agent/start.sh >> ~/.local/state/zenyatta-host-agent/bridge.log 2>&1 &
 ```
@@ -32,7 +31,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8791/health
 让宿主桥随 macOS 登录启动：
 
 ```sh
-cd /Users/mac/work/zenyatta
+cd /path/to/zenyatta
 sh ops/host-agent/install.sh
 ```
 
@@ -44,30 +43,43 @@ sh ops/host-agent/install.sh
 
 1. 在「单聊名单」中启用用户。
 2. 打开「实机代理」，勾选允许使用 `/work` 的用户并保存。
-3. 在「项目授权」中给该用户授权至少一个项目。
+3. 在「项目授权」启用项目；当前模型的启用项目可被所有已准入单聊查询。
+4. 让宿主桥在 `ops/host-agent/start.sh` 的 `ZEN_HOST_AGENT_PROJECTS` 中拥有同名项目目录。
 
 然后在该单聊发送：
 
 ```text
-/work omp hermes-arke 分析支付回调最近失败的日志，找出原因并给出修复方案
+/work omp orders 分析支付回调最近失败的日志，找出原因并给出修复方案
 ```
 
-或：
+提交后立即收到任务号和一张带「停止任务」按钮的进度卡，不占用单聊排队：
 
 ```text
-/work agy hermes 处理这个需求：……
+/work list
+/work status <任务ID>
+/work logs <任务ID> [偏移]
+/stop <本地任务号或宿主任务ID>
 ```
 
-发送后立即执行；完成后返回退出码、耗时和输出（最多 5200 字符）。仅限「实机代理」勾选的用户和已授权项目。
+日志按字符偏移分页返回；每页会给出下一个偏移。输出在宿主桥内有界保存（默认 30,000 字符），更早部分淘汰时明确标记。管理台「实机代理 → 任务与日志」也可查看、读取和停止任务。
 
-正在执行或排队时可发送 `/stop` 停止当前单聊的所有任务，或 `/stop <任务ID>` 停止指定任务；任务号会出现在提交回执里；执行期间还会发送一张带「停止任务」按钮的进度卡，按钮等同于 `/stop <任务ID>`。
+## 任务状态
+
+| 状态 | 含义 |
+| --- | --- |
+| `queued` / `running` | 排队或执行中 |
+| `succeeded` / `failed` / `timed_out` | 正常结束、非零退出或超时 |
+| `canceled` | 已请求停止 |
+| `unknown` | 宿主桥重启或连接中断；没有自动重跑，必须人工核对 |
+
+宿主桥在 `$ZEN_HOST_AGENT_STATE`（默认 `~/.local/state/zenyatta-host-agent`）保存任务元数据和日志；其中的任务对象不保存完整提示词。重启桥会把未结束任务改为 `unknown`，不会恢复执行。并发和输出上限可用 `ZEN_HOST_AGENT_MAX_CONCURRENT`、`ZEN_HOST_AGENT_MAX_CONCURRENT_PER_USER`、`ZEN_HOST_AGENT_MAX_OUTPUT` 调整。
 
 ## 安全边界
 
 - 只有「实机代理」中勾选的用户可用；群聊、其他单聊和未授权项目都拒绝。
 - 任务在宿主项目目录内运行；发送即执行。
-- 宿主桥使用一次性 Bearer 令牌，不把令牌写入日志；容器只调用 `/work`，没有通用 shell 接口。
+- 宿主桥使用一次性 Bearer 令牌，不把令牌写入日志；容器只调用 `/jobs`，没有通用 shell 接口。
 - `omp` 使用 `--auto-approve`，`agy` 使用 `--dangerously-skip-permissions`：确认后宿主代理可能修改代码、运行命令或调用已配置的发布工具。不要把允许会话交给不受信任的人。
 - 任务输出会回传到飞书；不要在其中放置密钥。
-- 当前宿主桥是单并发；忙时返回“正忙”，不会排队。
-- 容器停止或超时会中断 HTTP 请求；宿主桥会尝试终止对应子进程。
+- 默认全局并发 2、每用户 1，超出后进入持久化队列；可用环境变量调整，不返回“正忙”拒绝。
+- 提交后的任务不因容器断线、页面关闭或单聊停止而取消；只有显式 `/stop` 或取消接口会终止进程组。容器全局急停不会自动杀宿主任务，需要在管理台或 `/stop` 核对并停止。

@@ -29,7 +29,7 @@ function route() {
   if (currentPage !== 'monitor') clearStream();
   else if (snapshot) ensureConversation();
   if (currentPage === 'schedule') void loadAudit();
-  if (currentPage === 'agents') void loadHostAgent();
+  if (currentPage === 'agents') { void loadHostAgent(); void loadWorkJobs(); }
   window.scrollTo(0, 0);
 }
 function emptyState(page, title, detail) {
@@ -90,18 +90,27 @@ function row(name, details, actions) {
   return item;
 }
 function sessionKey(session) {
-  return JSON.stringify([session.user, session.chat]);
+  return JSON.stringify([session.user ?? '', session.chat]);
+}
+function allSessions() {
+  return [
+    ...(snapshot?.groupSessions || []).map((g) => ({ user: '', chat: g.chat, time: g.time, name: g.name })),
+    ...(snapshot?.sessions || []),
+  ].sort((a, b) => b.time - a.time);
 }
 function sessionLabel(session) {
+  if (session.user === '') return `${session.name || session.chat} · 群聊`;
   return snapshot?.users.find((user) => user.id === session.user)?.label || session.user;
 }
 function setConversationHeader(session) {
   el('conversationTitle').textContent = sessionLabel(session);
   el('conversationMeta').textContent = `${session.chat} · 最近 ${stamp.format(session.time)}`;
+  el('stopSession').hidden = false;
+  el('stopSession').disabled = false;
 }
 function renderSessions() {
   const list = el('conversationList');
-  const sessions = snapshot?.sessions || [];
+  const sessions = allSessions();
   list.replaceChildren(
     ...sessions.map((session) => {
       const item = button(undefined, () => selectSession(session), 'conversation-item');
@@ -111,21 +120,17 @@ function renderSessions() {
     }),
   );
   el('conversationEmpty').hidden = sessions.length > 0;
-  if (!sessions.length) el('conversationEmpty').textContent = '还没有可查看的单聊。';
+  if (!sessions.length) el('conversationEmpty').textContent = '还没有可查看的会话。';
 }
 function selectSession(session) {
-  watchUser.value = session.user;
-  renderChats();
-  watchChat.value = session.chat;
   setConversationHeader(session);
-  observe();
+  observe(session);
 }
 function ensureConversation() {
   if (!snapshot) return;
-  const sessions = snapshot.sessions;
+  const sessions = allSessions();
   if (!sessions.length) {
     clearStream();
-    renderSessions();
     return;
   }
   if (!sessions.some((session) => sessionKey(session) === selection)) {
@@ -144,18 +149,18 @@ function clearStream() {
   el('streamNote').textContent = '请选择左侧的会话。';
   el('conversationTitle').textContent = '选择会话';
   el('conversationMeta').textContent = '';
+  el('stopSession').hidden = true;
   renderSessions();
 }
-function observe(force = false) {
-  if (currentPage !== 'monitor') return;
-  const user = watchUser.value,
-    chat = watchChat.value;
-  const key = user && chat ? JSON.stringify([user, chat]) : '';
+function observe(session, force = false) {
+  if (currentPage !== 'monitor' || !session) return;
+  const { user, chat } = session;
+  const key = sessionKey(session);
   if (!force && selection === key) return;
   clearStream();
   if (!key) return;
   selection = key;
-  const current = snapshot?.sessions.find((session) => sessionKey(session) === key);
+  const current = allSessions().find((session) => sessionKey(session) === key);
   if (current) setConversationHeader(current);
   renderSessions();
   el('streamStatus').textContent = '连接中';
@@ -164,7 +169,7 @@ function observe(force = false) {
   let cursor = 0;
   const seenSeq = new Set();
   function appendEvent(e) {
-    if (e.user !== marker.user || e.chat !== marker.chat || !Object.hasOwn(kinds, e.kind)) return;
+    if ((marker.user !== '' && e.user !== marker.user) || e.chat !== marker.chat || !Object.hasOwn(kinds, e.kind)) return;
     if (e.seq && seenSeq.has(e.seq)) return;
     if (e.seq) { seenSeq.add(e.seq); cursor = Math.max(cursor, e.seq); }
     const item = node('li');
@@ -193,6 +198,8 @@ function observe(force = false) {
       el('streamNote').textContent = '历史读取失败，仅显示实时消息。';
     }
     if (selection !== key) return;
+    // Start the live stream at the feed's current tail (µs seq); history already covers older events.
+    cursor = Math.max(cursor, snapshot?.feedSeq ?? 0);
     const stream = new EventSource(`/api/events?${new URLSearchParams({ user, chat, after: String(cursor) })}`);
     source = stream;
     stream.onopen = () => {
@@ -237,8 +244,29 @@ watchUser.addEventListener('change', () => {
   watchChat.value = '';
   renderChats();
 });
-watchChat.addEventListener('change', () => observe());
-el('retry').addEventListener('click', () => observe(true));
+watchChat.addEventListener('change', () => {
+  const session = snapshot?.sessions.find((s) => s.user === watchUser.value && s.chat === watchChat.value);
+  if (session) selectSession(session);
+});
+el('retry').addEventListener('click', () => {
+  const session = allSessions().find((s) => sessionKey(s) === selection);
+  if (session) observe(session, true);
+});
+el('stopSession').addEventListener('click', async (event) => {
+  const control = event.currentTarget;
+  const session = allSessions().find((s) => sessionKey(s) === selection);
+  if (!session) return;
+  if (!confirm(`停止「${sessionLabel(session)}」中正在运行和排队的机器人回复？已发送的消息不受影响。`)) return;
+  control.disabled = true;
+  try {
+    const result = await request('stop-session', 'POST', { user: session.user, chat: session.chat });
+    notice(el('message'), result.stopped ? `已停止 ${result.stopped} 个任务。` : '该会话当前没有运行中或排队中的任务。');
+  } catch (e) {
+    notice(el('error'), failure(e));
+  } finally {
+    control.disabled = false;
+  }
+});
 function updateSection(section, data) {
   const signature = JSON.stringify(data);
   if (signatures[section] === signature) return false;
@@ -375,9 +403,8 @@ function display(state) {
     el('blockedBox').hidden = !state.blockedMounts.length;
     el('blockedMounts').replaceChildren(...state.blockedMounts.map((f) => node('li', f)));
   }
-  if (updateSection('projects', [state.projects, state.users, state.candidates])) {
+  if (updateSection('projects', [state.projects, state.candidates])) {
     el('projectCount').textContent = state.projects.filter((p) => p.enabled).length;
-    const labels = new Map(state.users.map((u) => [u.id, u.label]));
     el('projectList').replaceChildren(
       ...state.projects.map((p) =>
         row(
@@ -385,7 +412,7 @@ function display(state) {
           [
             `/projects/${p.folder}${state.candidates.includes(p.folder) ? '' : ' · 挂载不可用，当前不可授权'}`,
             `${p.enabled ? '已启用' : '已停用'} · ${p.external ? '允许外部模型处理' : '禁止外部模型处理'}`,
-            `获准用户：${p.users.map((id) => `${labels.get(id) || id}`).join('、') || '无'}`,
+            p.enabled ? '所有单聊用户和获准群聊均可只读查询' : '停用期间任何会话都不可查询',
           ],
           [
             state.candidates.includes(p.folder) ? button('编辑', () => editProject(p)) : button('查看修复步骤', showMountGuide),
@@ -402,19 +429,23 @@ function display(state) {
       ),
     );
     if (!state.projects.length) {
-      const empty = emptyState('projects', '尚未分配项目', '第 1 步：在宿主机只读挂载单个项目。第 2 步：在这里选择该目录并指定获准用户。');
+      const empty = emptyState('projects', '尚未配置项目', '第 1 步：在宿主机只读挂载单个项目。第 2 步：在这里选择该目录并启用。');
       empty.append(button('查看挂载与授权步骤', showMountGuide));
       el('projectList').replaceChildren(empty);
     }
   }
-  if (updateSection('sessions', [state.sessions, state.users])) {
-    el('sessionCount').textContent = state.sessions.length;
+  if (updateSection('sessions', [state.sessions, state.groupSessions, state.users])) {
+    el('sessionCount').textContent = state.sessions.length + state.groupSessions.length;
     const labels = new Map(state.users.map((u) => [u.id, u.label]));
     const recent = el('recentSessions');
+    const combined = [
+      ...state.groupSessions.map((g) => ({ user: '', chat: g.chat, time: g.time, name: g.name })),
+      ...state.sessions,
+    ].sort((a, b) => b.time - a.time);
     recent.replaceChildren(
-      ...state.sessions.slice(0, 3).map((s) => {
+      ...combined.slice(0, 3).map((s) => {
         const open = button(
-          labels.get(s.user) || s.user,
+          s.user === '' ? `${s.name || s.chat} · 群聊` : labels.get(s.user) || s.user,
           () => {
             location.hash = 'monitor';
             selectSession(s);
@@ -425,8 +456,8 @@ function display(state) {
         return open;
       }),
     );
-    if (!state.sessions.length)
-      recent.append(emptyState('monitor', '还没有可查看的单聊', '已启用的用户首次发来私聊消息后，会话会出现在这里。'));
+    if (!combined.length)
+      recent.append(emptyState('monitor', '还没有可查看的会话', '已启用的用户发来私聊，或群里 @ 机器人后，会话会出现在这里。'));
     const visible = new Set(state.sessions.map((s) => s.user));
     options(
       watchUser,
@@ -511,18 +542,6 @@ function editProject(rule) {
   projectForm.elements.label.value = rule?.label ?? '';
   projectForm.elements.enabled.checked = rule?.enabled ?? false;
   projectForm.elements.external.checked = rule?.external ?? false;
-  el('assignees').replaceChildren(
-    ...snapshot.users.map((u) => {
-      const label = node('label', undefined, 'check');
-      const input = node('input');
-      input.type = 'checkbox';
-      input.value = u.id;
-      input.checked = rule?.users.includes(u.id) ?? false;
-      label.append(input, `${u.label} · ${u.id}${u.enabled ? '' : '（已停用）'}`);
-      return label;
-    }),
-  );
-  if (!snapshot.users.length) el('assignees').textContent = '名单为空，可以先保存无用户授权的项目。';
   projectForm.querySelector('[type=submit]').disabled = false;
   notice(dialog.querySelector('.error'), '');
   dialog.showModal();
@@ -541,7 +560,6 @@ projectForm.addEventListener('submit', (event) => {
     notice(el('projectDialog').querySelector('.error'), '项目配置已被更改。请取消后重新核对，未覆盖其他授权。');
     return;
   }
-  const users = Array.from(el('assignees').querySelectorAll('input:checked'), (u) => u.value);
   mutate(
     projectForm.querySelector('[type=submit]'),
     'projects',
@@ -551,7 +569,6 @@ projectForm.addEventListener('submit', (event) => {
       label: label.value.trim(),
       enabled: enabled.checked,
       external: external.checked,
-      users,
     },
     '项目授权已更新。',
     el('projectDialog'),
@@ -591,6 +608,40 @@ el('stopAudit').addEventListener('click', () => {
 setInterval(() => {
   if (currentPage === 'schedule' && !document.hidden && !auditDirty) void loadAudit();
 }, 10000);
+async function showWorkLog(id) {
+  const output = el('workLog');
+  output.hidden = false;
+  output.textContent = '正在读取日志…';
+  const parts = [];
+  let offset = 0;
+  try {
+    for (let page = 0; page < 5; page++) {
+      const log = await request(`host-agent/jobs/output?${new URLSearchParams({ id, offset:String(offset), limit:'12000' })}`);
+      parts.push(log.output);
+      if (log.next >= log.total || log.next <= offset) break;
+      offset = log.next;
+    }
+    output.textContent = parts.join('') || '（暂无输出）';
+  } catch (error) { output.textContent = failure(error); }
+}
+async function loadWorkJobs() {
+  const list = el('workJobList');
+  try {
+    const { jobs } = await request('host-agent/jobs');
+    const labels = new Map((snapshot?.users || []).map(user => [user.id, user.label]));
+    const states = { queued:'排队中', running:'执行中', succeeded:'已完成', failed:'失败', canceled:'已停止', timed_out:'已超时', unknown:'结果待核对' };
+    list.replaceChildren(...jobs.map(job => row(`${job.project} · ${job.agent}`, [
+      `${job.id} · ${states[job.state] || job.state}`,
+      `${labels.get(job.owner) || job.owner} · ${job.createdAt ? stamp.format(job.createdAt) : ''}`,
+    ], [
+      button('日志', () => showWorkLog(job.id)),
+      ...(job.state === 'queued' || job.state === 'running' ? [button('停止', async () => { await request('host-agent/jobs/cancel', 'POST', { id:job.id }); await loadWorkJobs(); }, 'quiet remove')] : []),
+    ])));
+    if (!jobs.length) list.replaceChildren(node('p', '还没有实机任务。', 'hint'));
+  } catch (error) { list.replaceChildren(node('p', failure(error), 'error')); }
+}
+el('refreshWorkJobs').addEventListener('click', loadWorkJobs);
+setInterval(() => { if (currentPage === 'agents' && !document.hidden) void loadWorkJobs(); }, 5000);
 el('hostAgentForm').addEventListener('submit', (event) => {
   event.preventDefault();
   const control = el('saveHostAgent');

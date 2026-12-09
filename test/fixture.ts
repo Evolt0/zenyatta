@@ -34,6 +34,16 @@ export function fixture(
     reply: async (m, text) => {
       sent.push({ message: m, text });
     },
+    pending: async (m) => {
+      sent.push({ message: m, text: '思考中…' });
+      return 'om_pending_' + sent.length;
+    },
+    patch: async (messageId, text) => {
+      const index = Number(messageId.replace('om_pending_', '')) - 1;
+      const entry = sent[index];
+      if (entry && entry.text === '思考中…') entry.text = text;
+      else sent.push({ message: { id: messageId } as never, text });
+    },
     agenda: async () => {
       throw new Error('unexpected agenda');
     },
@@ -74,7 +84,7 @@ export function fixture(
     ),
     runPi,
     projectRoot: root,
-    feed: new LiveFeed(),
+    feed: new LiveFeed((e) => store.appendHistory(e.user, e.chat, e.kind, e.text)),
     mentionChats: new Set(['oc_group']),
   };
   const control = new Control(cfg);

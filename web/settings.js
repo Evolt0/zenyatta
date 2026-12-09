@@ -29,6 +29,7 @@
     el('testBot').disabled = !view?.feishu.bound;
     el('authFields').disabled = locked || !jobKnown || !view.feishu.bound || !view.feishu.users.length;
     el('verifyAuth').disabled = !selectedUser()?.bound;
+    el('revokeAuth').disabled = !selectedUser()?.bound;
     el('startAuth').disabled = !selectedUser() || !scopes.some((input) => input.checked);
     el('cancelAuth').hidden = !pending();
     el('cancelAuth').disabled = !stopped() || busy;
@@ -63,7 +64,7 @@
       (feishu.hasAppSecret ? '已保存密钥，留空保留。' : '请输入应用密钥；验证成功后才会保存。');
     el('authPrerequisite').textContent = feishu.bound ? '先选用户，再勾选所需能力；已有绑定可直接检查。' : '请先验证并保存上方的飞书应用。';
     el('authEmpty').hidden = !!feishu.users.length;
-    options(userSelect, feishu.users.map((u) => [u.id, `${u.label} · ${u.id} · ${u.bound ? '已绑定' : '未绑定'}`]), '请选择用户');
+    options(userSelect, feishu.users.map((u) => [u.id, `${u.label} · ${u.id} · ${u.status === 'valid' ? `有效 · ${u.scopes.join('、') || '无 scope'}` : u.status}`]), '请选择用户');
     controls();
   }
   async function loadView(fields, ticket = visit) {
@@ -259,6 +260,15 @@
     operate('authResult', '正在核对个人绑定…', async () => {
       await request('settings/authorization/verify', 'POST', { user: userSelect.value });
       return '所选用户的已存绑定有效。';
+    });
+  });
+  el('revokeAuth').addEventListener('click', () => {
+    const user = selectedUser();
+    if (!user || !confirm(`撤销 ${user.label} 的本地飞书授权？上游授权状态需要在飞书账号中另行核对。`)) return;
+    operate('authResult', '正在撤销个人授权…', async (ticket) => {
+      const receipt = await request('settings/authorization/revoke', 'DELETE', { user: user.id });
+      if (ticket === visit) await loadView('users', ticket);
+      return receipt.loggedOut ? '本地凭据已删除；lark-cli 无法确认上游撤权，请在飞书授权管理中核对。' : '本地绑定已失效；上游授权状态待核对。';
     });
   });
   el('cancelAuth').addEventListener('click', () => {

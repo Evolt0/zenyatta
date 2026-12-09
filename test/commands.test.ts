@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { LiveEvent } from '../src/contracts.ts';
+import type { HostAgentClient, LiveEvent, WorkJob } from '../src/contracts.ts';
 import { fixture } from './fixture.ts';
 
 test('help lists commands; resets and the two-hour window clear history without closing the DM', async (t) => {
@@ -60,7 +60,7 @@ test('fix entry is disabled until the isolated pipeline is configured', async (t
   const f = fixture(t, async () => '不应调用模型', { targets: { orders: { repo: 'team/orders', ref: 'main' } } });
   f.control.resume();
   f.allow('ou_member');
-  f.store.setProject({ folder: 'orders', label: '订单', enabled: true, external: false, users: ['ou_member'] });
+  f.store.setProject({ folder: 'orders', label: '订单', enabled: true, external: false });
   const answer = await f.send('ou_member', '/fix orders 查询失败');
   assert.match(answer, /暂未开放/);
 });
@@ -80,4 +80,72 @@ test('identity and configuration probes are refused without calling the model', 
   const normal = await f.send('ou_a', '这个数据模型是什么结构');
   assert.equal(calls, 1);
   assert.doesNotMatch(normal, /不便透露/);
+});
+
+
+test('a model question shows a thinking card first and patches it with the answer', async (t) => {
+  const f = fixture(t, async () => '最终答案');
+  f.control.resume();
+  f.allow('ou_a');
+  const patches: string[] = [];
+  const patch = f.feishu.patch!;
+  f.feishu.patch = async (id, text, signal) => { patches.push(text); await patch(id, text, signal); };
+  const answer = await f.send('ou_a', '订单入口在哪');
+  assert.equal(answer, '最终答案');
+  assert.deepEqual(patches, ['最终答案']);
+  assert.equal(f.sent.filter((x) => x.text === '思考中…').length, 0);
+  assert.equal(f.sent.filter((x) => x.text === '最终答案').length, 1);
+});
+
+test('project and work commands expose only the current user view and return a remote job promptly', async (t) => {
+  const f = fixture(t);
+  f.control.resume();
+  f.allow('ou_a');
+  f.store.setProject({ folder:'orders', label:'订单', enabled:true, external:false });
+  f.control.setHostAgentUsers(['ou_a']);
+  const job: WorkJob = { id:'remote-1', owner:'ou_a', project:'orders', agent:'omp', state:'succeeded', createdAt:1, summary:'' };
+  const calls: string[] = [];
+  f.cfg.hostAgent = {
+    enabled: true,
+    async create(input) { calls.push(`create:${input.prompt}`); return job; },
+    async list(owner) { calls.push(`list:${owner}`); return [job]; },
+    async get(id, owner) { calls.push(`get:${id}:${owner}`); return job; },
+    async logs(id, offset, limit, owner) { calls.push(`logs:${id}:${offset}:${limit}:${owner}`); return { id, offset, next:offset+4, total:offset+4, output:'日志内容', truncated:false }; },
+    async cancel(id, owner) { calls.push(`cancel:${id}:${owner}`); return { ...job, state:'canceled' }; },
+  } satisfies HostAgentClient;
+  assert.match(await f.send('ou_a','/projects'), /orders.*可问答/);
+  assert.match(await f.send('ou_a','/work list'), /remote-1.*已完成/);
+  assert.match(await f.send('ou_a','/work status remote-1'), /已完成/);
+  assert.match(await f.send('ou_a','/work logs remote-1 4'), /日志内容/);
+  const submit = await f.send('ou_a','/work omp orders 修复回调');
+  assert.match(submit, /实机任务已提交：remote-1/);
+  const local = /\/stop (\d{1,12}) 停止/.exec(submit)?.[1];
+  assert.ok(local);
+  await f.send('ou_a', `/stop ${local}`);
+  assert.ok(calls.includes('cancel:remote-1:ou_a'));
+  assert.ok(calls.includes('list:ou_a'));
+  assert.ok(calls.includes('get:remote-1:ou_a'));
+  assert.ok(calls.includes('logs:remote-1:4:8000:ou_a'));
+  assert.match(await f.send('ou_a','/brief 08:30'), /已订阅每天 08:30/);
+  assert.equal(f.store.briefing('ou_a')?.time, '08:30');
+});
+
+test('task query and writes require explicit confirmation and report unknown outcomes once', async (t) => {
+  const f = fixture(t);
+  f.control.resume();
+  f.allow('ou_a');
+  const guid = 'b4285712-2295-49d7-a361-b4690918cf45';
+  let completed = 0;
+  f.feishu.listTasks = async () => ({ items:[{ guid, title:'First follow-up', completed:false }], hasMore:false });
+  f.feishu.completeTask = async (_user, id) => { completed++; return { guid:id, confirmed:{} }; };
+  assert.match(await f.send('ou_a','/tasks'), /First follow-up/);
+  const proposed = await f.send('ou_a',`/task done ${guid}`);
+  assert.match(proposed, /待确认任务操作/);
+  assert.equal(completed, 0);
+  const id = /确认任务\s+(\d+)/.exec(proposed)?.[1];
+  assert.ok(id);
+  assert.match(await f.send('ou_a',`确认任务 ${id}`), /已由飞书确认/);
+  assert.equal(completed, 1);
+  assert.match(await f.send('ou_a',`确认任务 ${id}`), /不存在、已过期或已执行/);
+  assert.equal(completed, 1);
 });

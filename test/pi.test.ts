@@ -68,17 +68,30 @@ test('ask registers read-only Grafana and Sentry tools', async t => {
   await runPi(config, { ...turn, purpose: 'ask' }, AbortSignal.timeout(12000), async () => 'no tools');
   const names = requests[0]!.body.tools.map((tool) => tool.function.name);
   assert.ok(names.includes('observability'));
-  assert.equal(names.length, 8);
+  assert.equal(names.length, 10);
 });
 
-test('public group turn registers no SDK tools and never forwards private context', async t => {
-  const { config, requests } = await endpoint(t, () => ({ delta: { content: '公开答案' }, finish_reason: 'stop' }));
+test('group turn registers only enabled-project read tools, carries group history, and rejects DM context', async t => {
+  const { config, requests } = await endpoint(t, (n) =>
+    n === 1
+      ? toolStep('read_file', { project: 'orders', path: 'src/start.ts', start: 4 })
+      : { delta: { content: '公开答案' }, finish_reason: 'stop' }
+  );
   const signal = AbortSignal.timeout(12000);
   const logs: string[] = [];
   t.mock.method(console, 'info', (s: string) => logs.push(s));
-  const denied = async () => { throw new Error('unexpected tool call'); };
-  await assert.rejects(runPi(config, { ...turn, purpose: 'group' }, signal, denied));
-  assert.equal(await withMessageRequest('group', () => runPi(config, { ...turn, purpose: 'group', history: [], context: '' }, signal, denied)), '公开答案');
+  const calls: unknown[] = [];
+  const call = async (name: string, args: object) => {
+    calls.push([name, args]);
+    return '4: startService()';
+  };
+  await assert.rejects(runPi(config, { ...turn, purpose: 'group' }, signal, call));
+  assert.equal(
+    await withMessageRequest('group', () =>
+      runPi(config, { ...turn, purpose: 'group', context: '', projects: [{ folder: 'orders', label: '订单' }] }, signal, call)
+    ),
+    '公开答案'
+  );
   const entries = logs.map(s => JSON.parse(s));
   const parent = entries.find(v => v.event === 'message_start');
   const spans = entries.filter(v => v.event === 'pi_end');
@@ -86,9 +99,12 @@ test('public group turn registers no SDK tools and never forwards private contex
   assert.equal(spans[1].requestId, parent.requestId); assert.notEqual(spans[0].requestId, parent.requestId);
   assert.deepEqual(spans[1], { event: 'pi_end', purpose: 'group', api: 'openai-completions', durationMs: spans[1].durationMs, requestId: parent.requestId, outcome: 'ok' });
   assert.ok([config.model, config.baseUrl, turn.context, turn.message, '公开答案'].every(value => !logs.join('\n').includes(value)));
-  assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0]!.body.tools ?? [], []);
-  assert.doesNotMatch(JSON.stringify(requests[0]!.body.messages), /上次讨论|只看入口/);
+  assert.equal(requests.length, 2);
+  const names = requests[0]!.body.tools.map((tool) => tool.function.name).sort();
+  assert.deepEqual(names, ['list_files', 'list_projects', 'read_file', 'search_files']);
+  assert.doesNotMatch(JSON.stringify(requests[0]!.body.messages), /只看入口/);
+  assert.ok(JSON.stringify(requests[0]!.body.messages).includes('上次讨论'));
+  assert.deepEqual(calls, [['read_file', { project: 'orders', path: 'src/start.ts', start: 4 }]]);
 });
 const toolStep = (name: string, args: object): Step => ({
   delta: {
@@ -135,6 +151,22 @@ test('actual Pi loop dispatches a constrained tool, carries context, and returns
       (m) => m.role === 'tool' && JSON.stringify(m.content).includes('startService')
     )
   );
+});
+
+test('a long tool loop is not capped: the model keeps reading until it answers', async (t) => {
+  const { config, requests } = await endpoint(t, (n) =>
+    n <= 12
+      ? toolStep('read_file', { project: '订单', path: 'src/start.ts', start: n })
+      : { delta: { content: '根据已读片段：入口在 src/start.ts。' }, finish_reason: 'stop' }
+  );
+  let calls = 0;
+  const answer = await runPi(config, turn, AbortSignal.timeout(30000), async () => {
+    calls++;
+    return `${calls}: startService()`;
+  });
+  assert.equal(answer, '根据已读片段：入口在 src/start.ts。');
+  assert.equal(calls, 12);
+  assert.equal(requests.length, 13);
 });
 
 test('cancelling during a parent tool revokes it without delivering its result or continuing generation', async (t) => {
@@ -245,7 +277,6 @@ test('admitted /ask traverses Pi, the real project document and Feishu delivery 
     label: '付款',
     enabled: true,
     external: false,
-    users: ['ou_a'],
   });
   const reply = await f.send('ou_a', '/ask 付款接口的状态是什么？');
   assert.match(reply, /billing\/api.yaml:1/);

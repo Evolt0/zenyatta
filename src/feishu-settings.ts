@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { lstatSync, readFileSync, renameSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
-import { activeUserHome, cliEnv, cliJSON, discoverBotIdentity, tenantKeyPattern, userDirectory, verifyBot, verifyUser, type FeishuConfig } from './feishu.ts';
-import { SettingsError, type BotSettings, type Capability } from './settings-contracts.ts';
+import { activeUserHome, cliEnv, cliJSON, discoverBotIdentity, revokeUser, tenantKeyPattern, userAuthorization, userDirectory, verifyBot, verifyUser, type FeishuConfig } from './feishu.ts';
+import { SettingsError, type BotSettings, type Capability, type UserAuthorizationView } from './settings-contracts.ts';
 
 const appID = /^cli_[a-zA-Z0-9]{1,80}$/;
 const generation = /^g-[A-Za-z0-9]{6}$/;
@@ -62,6 +62,18 @@ function selectedScopes(selected: readonly string[]): string[] {
     throw new SettingsError(400,'请仅选择所需的日历、文档或任务授权。');
   }
   return [...new Set(selected.map(name => scopes[name as Capability]))];
+}
+async function authorizationView(cfg: FeishuConfig, user: string, label: string, signal: AbortSignal): Promise<UserAuthorizationView> {
+  const unbound = {id:user,label,bound:false,status:'unbound' as const,scopes:[],verified:false};
+  let home;
+  try { home = await activeUserHome(cfg.credentials,user); }
+  catch (err) {
+    if (err instanceof Error && err.message === '个人飞书账号未绑定，请联系管理员。') return unbound;
+    throw err;
+  }
+  const actual = await userAuthorization(cfg,home,user,signal);
+  return {id:user,label,bound:true,status:actual.status,scopes:actual.scopes,
+    ...(actual.tokenStatus && {tokenStatus:actual.tokenStatus}),verified:actual.verified};
 }
 
 // Generations have their permanent path from the beginning: CLI key material and
@@ -164,12 +176,8 @@ export function makeFeishuSettings(bootstrap: FeishuConfig): BotSettings {
       try {
         const cfg = current(), appId = boundApp(cfg.credentials);
         return {appId,hasAppSecret:reusable(cfg),bound:!!appId,users:await Promise.all(users.map(async ({id,label}) => {
-          let bound = false;
-          if (appId) {
-            try { bound = (await stat(await activeUserHome(cfg.credentials,id))).isDirectory(); }
-            catch { /* not locally bound */ }
-          }
-          return {id,label,bound};
+          if (!appId) return {id,label,bound:false,status:'unbound' as const,scopes:[],verified:false};
+          return authorizationView(cfg,id,label,AbortSignal.timeout(5_000)).catch(() => ({ id, label, bound:true, status:'unavailable' as const, scopes:[], verified:false }));
         }))};
       } catch { throw badProfile(); }
     },
@@ -220,6 +228,31 @@ export function makeFeishuSettings(bootstrap: FeishuConfig): BotSettings {
     verifyUser(user,signal) {
       return guarded(signal,async () => {
         const cfg = current(); await verifyUser(cfg,await activeUserHome(cfg.credentials,user),user,signal); checkSignal(signal);
+      });
+    },
+    scopes(user,signal) {
+      return guarded(signal,async () => {
+        const cfg = current(), id = boundApp(cfg.credentials);
+        if (!id) throw new SettingsError(400,'请先绑定同租户自建机器人应用。');
+        const result = await authorizationView(cfg,user,'',signal); checkSignal(signal);
+        return result;
+      });
+    },
+    revoke(user,signal) {
+      return guarded(signal,async () => {
+        const cfg = current(), id = boundApp(cfg.credentials);
+        if (!id || !cfg.tenant) throw new SettingsError(400,'请先绑定同租户自建机器人应用。');
+        const parent = userDirectory(cfg.credentials,user), active = optionalText(join(parent,'active'));
+        if (!generation.test(active ?? '')) throw new SettingsError(400,'个人飞书账号未绑定，请联系管理员。');
+        const home = join(parent,active!), receipt = await revokeUser(cfg,home,user,signal);
+        checkSignal(signal);
+        if (effective(bootstrap).credentials !== cfg.credentials || boundApp(cfg.credentials) !== id || optionalText(join(parent,'active')) !== active) throw changed();
+        if (receipt.loggedOut) {
+          const pointer = join(parent,'active');
+          await rm(pointer,{force:true});
+          await rm(home,{force:true,recursive:true});
+        }
+        return receipt;
       });
     }
   };

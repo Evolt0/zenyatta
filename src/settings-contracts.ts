@@ -26,11 +26,21 @@ export interface BotDraft {
   appId: string;
   appSecret?: string;
 }
+export type UserAuthorizationStatus = 'unbound' | 'valid' | 'expired' | 'identity_mismatch' | 'token_invalid' | 'unavailable';
+export interface UserAuthorizationView {
+  id: string;
+  label: string;
+  bound: boolean;
+  status: UserAuthorizationStatus;
+  scopes: string[];
+  tokenStatus?: string;
+  verified: boolean;
+}
 export interface BotView {
   appId: string;
   hasAppSecret: boolean;
   bound: boolean;
-  users: { id: string; label: string; bound: boolean }[];
+  users: UserAuthorizationView[];
 }
 export interface Authorization {
   id: string;
@@ -64,6 +74,8 @@ export interface BotSettings {
     beforeCommit: () => void
   ): Promise<void>;
   verifyUser(user: string, signal: AbortSignal): Promise<void>;
+  scopes(user: string, signal: AbortSignal): Promise<UserAuthorizationView>;
+  revoke(user: string, signal: AbortSignal): Promise<{ loggedOut: boolean; upstreamConfirmed: false }>;
 }
 export interface ConsoleSettings {
   view(): Promise<SettingsView>;
@@ -76,5 +88,6 @@ export interface ConsoleSettings {
   authorization(owner: string): Authorization | null;
   cancelAuthorization(owner: string, id: string): void;
   verifyUser(user: string, signal: AbortSignal): Promise<void>;
+  revokeUser(user: string, signal: AbortSignal): Promise<{ loggedOut: boolean; upstreamConfirmed: false }>;
   endSession(owner: string): void;
 }

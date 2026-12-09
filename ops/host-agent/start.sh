@@ -16,10 +16,18 @@ if [ ! -s "$TOKEN" ]; then
 fi
 chmod 600 "$TOKEN"
 export ZEN_HOST_AGENT_TOKEN_FILE="$TOKEN"
+export ZEN_HOST_AGENT_STATE="$STATE"
 export ZEN_HOST_AGENT_PORT="${ZEN_HOST_AGENT_PORT:-8791}"
 if [ -s "$TOKEN" ] && curl -sS --max-time 2 -H "Authorization: Bearer $(cat "$TOKEN")" "http://127.0.0.1:${ZEN_HOST_AGENT_PORT:-8791}/health" >/dev/null 2>&1; then
   echo "宿主代理已在运行"
   exit 0
 fi
-export ZEN_HOST_AGENT_PROJECTS="${ZEN_HOST_AGENT_PROJECTS:-{\"hermes\":\"/Users/mac/work/hermes\",\"hermes-arke\":\"/Users/mac/work/hermes-arke\"}}"
+if [ -z "${ZEN_HOST_AGENT_PROJECTS:-}" ] && [ -s "$CONFIG/host-agent-projects.json" ]; then
+  ZEN_HOST_AGENT_PROJECTS=$(cat "$CONFIG/host-agent-projects.json")
+fi
+if [ -z "${ZEN_HOST_AGENT_PROJECTS:-}" ]; then
+  echo "未配置宿主项目映射：设置 ZEN_HOST_AGENT_PROJECTS 环境变量，或写入 $CONFIG/host-agent-projects.json（JSON：{\"目录名\":\"宿主绝对路径\"}）。" >&2
+  exit 1
+fi
+export ZEN_HOST_AGENT_PROJECTS
 exec node "$ROOT/ops/host-agent/bridge.mjs"

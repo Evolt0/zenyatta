@@ -10,20 +10,23 @@ const path = str({ minLength: 1, maxLength: 512, description: '项目内相对�
 const instant = str({ format: 'date-time', maxLength: 40, description: 'RFC 3339 日期时间，含秒和 Z 或 ±HH:MM 时区偏移' });
 const tool = (description: string, parameters: Schema<Args>) => ({ description, parameters, check: compile(parameters, { formats }).check });
 export const tools = {
-  list_projects: tool('列出当前用户获准访问的项目。', obj({})),
-  observability: tool('只读查询 prod 可观测性。source=grafana 时按 service/minutes 查 Loki 错误样本；source=sentry 时查 24 小时未解决 Issue。仅巡检接收会话可用，服务限 hermes-arke/hermes-livechat/hermes-email。', obj({ source: str({ minLength: 1, maxLength: 16, description: 'grafana 或 sentry' }), service: opt(str({ minLength: 1, maxLength: 80 })), minutes: opt(int({ minimum: 1, maximum: 1440 })) })),
-  list_files: tool('列出获准项目内指定目录的条目。', obj({ project, path: opt(path) })),
+  list_projects: tool('列出已启用的项目；单聊和群聊都可只读查询。', obj({})),
+  observability: tool('只读查询 prod 可观测性。source=grafana 时按 service/minutes 查 Loki 错误样本；source=sentry 时查 24 小时未解决 Issue。仅巡检接收会话可用，service 限系统说明中列出的服务。', obj({ source: str({ minLength: 1, maxLength: 16, description: 'grafana 或 sentry' }), service: opt(str({ minLength: 1, maxLength: 80 })), minutes: opt(int({ minimum: 1, maximum: 1440 })) })),
+  list_files: tool('列出已启用项目内指定目录的条目。', obj({ project, path: opt(path) })),
   search_files: tool('在项目或其子目录中搜索文字。', obj({ project, query: str({ minLength: 1, maxLength: 256 }), path: opt(path) })),
   read_file: tool('读取项目文件的带行号片段，起始行从 1 计。', obj({ project, path, start: opt(int({ minimum: 1, maximum: 1_000_000 })), count: opt(int({ minimum: 1, maximum: 200 })) })),
   agenda: tool('查本人主日历，从 start（含）到 end（不含）。', obj({ start: instant, end: instant })),
   read_doc: tool('只读用户亲自提供的飞书文档链接。', obj({ url: str({ pattern: '^https://', format: 'uri', maxLength: 2048 }) })),
   propose_task: tool('仅在用户要求时拟定本人的待办草案，绝不创建。未定截止时间可省略或留空。', obj({ title: str({ minLength: 1, maxLength: 240 }), due: opt(union([instant, lit('')])), source: opt(str({ maxLength: 2048 })) })),
   find_docs: tool('在已获准的 OpenAPI / 设计资料中查找依据，仅返回可见摘录。', obj({ query: str({ minLength: 1, maxLength: 256 }) })),
+  search_docs: tool('使用本人飞书授权搜索云文档；只返回文档标题和链接。', obj({ query: str({ minLength: 1, maxLength: 256 }) })),
+  list_tasks: tool('使用本人飞书授权查询未完成任务。', obj({})),
   submit_patch: tool('提交单个、最小的统一 diff 补丁。仅处理已由用户确认的修复。', obj({ patch: str({ minLength: 1, maxLength: 49152 }) })),
 } satisfies Record<ToolName, unknown>;
 
 export function toolAllowed(name: ToolName, purpose: Turn['purpose']) {
-  if (purpose === 'group') return false;
+  if (purpose === 'group')
+    return name === 'list_projects' || name === 'list_files' || name === 'read_file' || name === 'search_files';
   if (name === 'submit_patch') return purpose === 'patch';
   if (name === 'observability') return purpose === 'ask';
   if (name === 'list_files') return purpose === 'triage' || purpose === 'patch';
@@ -34,7 +37,6 @@ export type ParentMessage = { kind: 'start'; config: ModelConfig; turn: Turn } |
 export type WorkerMessage = { kind: 'tool'; id: number; name: ToolName; args: Args } | { kind: 'answer'; text: string } | { kind: 'failure' }
   | { kind: 'usage'; input: number; output: number; cacheRead: number; cacheWrite: number; durationMs: number };
 export const maxAnswer = 8000;
-export const maxCalls = 12;
 const maxToolResult = 8000;
 const workerFile = new URL('./pi-worker.ts', import.meta.url);
 const appDir = new URL('../', import.meta.url);
@@ -60,7 +62,7 @@ async function runModel(requestId: string, config: ModelConfig, turn: Turn, sign
     throw new Error('模型配置无效。');
   }
   if (!turn.message.trim() || turn.message.length > 12000) throw new Error('消息为空或过长，请缩短后再试。');
-  if (turn.purpose === 'group' && (turn.context || turn.history.length)) throw new Error('群问答不接受会话上下文。');
+  if (turn.purpose === 'group' && turn.context) throw new Error('群问答不接受单聊上下文。');
   let bytes = 0;
   if (turn.images?.length && ((turn.purpose !== 'triage' && turn.purpose !== 'patch') || turn.images.length > 4 || turn.images.some(({ data, mimeType }) => {
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(mimeType) || !data.length || data.length % 4 !== 0) return true;
@@ -68,7 +70,11 @@ async function runModel(requestId: string, config: ModelConfig, turn: Turn, sign
     return bytes > 8 * 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data);
   }))) throw new Error('图片格式、数量或大小不符合修复请求限制。');
   const input: Turn = { message: turn.message, purpose: turn.purpose, images: turn.images?.map(({ data, mimeType }) => ({ data, mimeType })), zone: turn.zone, context: cutoff(turn.context, 2400),
-    history: turn.history.slice(-8).map(({ role, text }) => ({ role, text: cutoff(text, 1600) })) };
+    history: turn.history.slice(-8).map(({ role, text }) => ({ role, text: cutoff(text, 1600) })),
+    ...(turn.purpose === 'group' && turn.projects?.length
+      ? { projects: turn.projects.slice(0, 64).map(({ folder, label }) => ({ folder: cutoff(folder, 160), label: cutoff(label, 100) })) }
+      : {}) };
+  if (turn.services?.length) input.services = turn.services.slice(0, 16).map((s) => cutoff(s, 80));
   const child = fork(workerFile, [], {
     cwd: appDir, env: {}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     execArgv: ['--permission', '--max-old-space-size=192', ...(process.allowedNodeEnvironmentFlags.has('--allow-net') ? ['--allow-net'] : []),
@@ -108,7 +114,7 @@ async function runModel(requestId: string, config: ModelConfig, turn: Turn, sign
         if ([input, output, cacheRead, cacheWrite, durationMs].every(n => Number.isSafeInteger(n) && n >= 0)) {
           console.info(JSON.stringify({ event: 'pi_usage', requestId, input, output, cacheRead, cacheWrite, durationMs }));
         }
-      } else if (msg.kind === 'tool' && msg.id === nextId && nextId <= maxCalls && !toolsClosed &&
+      } else if (msg.kind === 'tool' && msg.id === nextId && !toolsClosed &&
         Object.hasOwn(tools, msg.name) && toolAllowed(msg.name, turn.purpose) && tools[msg.name].check(msg.args) &&
         (msg.name !== 'submit_patch' || Buffer.byteLength(msg.args.patch as string) <= 49152)) {
         pending = true;

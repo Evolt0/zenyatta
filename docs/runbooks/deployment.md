@@ -21,11 +21,15 @@
 docker compose exec -T assistant node src/bind.ts bot "$APP_ID" < "$APP_SECRET_FILE"
 docker compose exec -T assistant node src/bind.ts user "$OPEN_ID" calendar,doc,task < "$APP_SECRET_FILE"
 docker compose exec -T assistant node src/bind.ts verify "$OPEN_ID"
+docker compose exec -T assistant node src/bind.ts scopes "$OPEN_ID"
+docker compose exec -T assistant node src/bind.ts revoke "$OPEN_ID"
 ```
+
+`scopes` 输出本人实际授权状态和 scope；`revoke` 删除本地凭据与绑定指针。固定版本的 `lark-cli` 会尝试上游登出但不报告失败，因此撤销后仍须在飞书授权管理中核对服务端状态；本地撤销成功不能当作上游已确认。
 
 通过终端首次绑定也会自动识别并保存企业，不需要 `ZEN_TENANT`。如果是在服务启动后用终端新建机器人绑定，请重启 `assistant` 加载绑定，再在网页手动恢复；通过网页保存则即时生效。原有网页绑定，以及仍使用部署初值的旧 CLI 绑定，继续按原配置工作。个人授权的 `calendar,doc,task` 分别对应 `calendar:calendar.event:read`、`docx:document:readonly`、`task:task:write`，可只选子集。
 
-**群聊与单聊独立。** 在“单聊名单”的群聊策略中选择所有已加入的群、仅指定群或关闭。首次无旧限制时使用所有已加入群；非空的 `ZEN_MENTION_CHATS` 是旧部署的初始限定列表，之后以网页保存的策略为准。只有真实的人在允许的群里 @ 当前机器人时才原群回复。普通群问答不继承个人工具、项目授权或单聊上下文；私密修复只转到获准用户已经实际建立的单聊。完整权限对照见[权限核对](../reference/feishu-permissions.md)。
+**群聊与单聊独立。** 在“单聊名单”的群聊策略中选择所有已加入的群、仅指定群或关闭。首次无旧限制时使用所有已加入群；非空的 `ZEN_MENTION_CHATS` 是旧部署的初始限定列表，之后以网页保存的策略为准。只有真实的人在允许的群里 @ 当前机器人时才原群回复。群问答结合本群最近两小时的问答记忆，可只读查询已启用项目，但不继承个人工具或单聊上下文；私密修复只转到获准用户已经实际建立的单聊。完整权限对照见[权限核对](../reference/feishu-permissions.md)。
 
 ## 只读开放一个项目
 
@@ -40,7 +44,7 @@ docker compose exec -T assistant node src/bind.ts verify "$OPEN_ID"
    ```
 
 3. 如助手正在工作，先在网页急停。然后执行 `docker compose config -q && docker compose up -d`。这里需要**重建容器以使用新挂载**，不需要重建镜像，也不要使用 `down -v`。模板将目录以 `read_only: true` 挂到 `/projects/orders`；`create_host_path: false` 防止路径写错时悄悄创建空目录。在 Docker Desktop 上，宿主目录还必须允许 Docker 访问。
-4. 打开“项目授权”。看到 `orders` 只表示挂载成功；点击“添加项目”，选目录、启用、勾选具体用户并保存。需要将片段发给云模型时再单独允许外发。助手重建后保持停用，核对后手动恢复。
+4. 打开“项目授权”。看到 `orders` 只表示挂载成功；点击“添加项目”，选目录、启用并保存。启用后所有获准单聊用户和允许的群都可只读查询该项目。需要将片段发给云模型时再单独允许外发。助手重建后保持停用，核对后手动恢复。
 
 排错时在宿主机执行：
 

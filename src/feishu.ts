@@ -8,6 +8,52 @@ import { SettingsError } from './settings-contracts.ts';
 import { elapsed, inRequest } from './requests.ts';
 
 export interface FeishuConfig { tenant: string; bin: string; credentials: string; zone: string }
+export interface FeishuDocumentHit {
+  title: string;
+  url: string;
+  type?: string;
+  summary?: string;
+  updatedAt?: string;
+}
+export interface FeishuDocumentSearch {
+  items: FeishuDocumentHit[];
+  hasMore: boolean;
+  pageToken?: string;
+}
+export interface FeishuTask {
+  guid: string;
+  title: string;
+  completed: boolean;
+  due?: string;
+  url?: string;
+}
+export interface FeishuTaskList {
+  items: FeishuTask[];
+  hasMore: boolean;
+  pageToken?: string;
+}
+export interface FeishuTaskUpdate {
+  title?: string;
+  due?: string;
+  description?: string;
+}
+export interface FeishuTaskWriteReceipt {
+  guid: string;
+  confirmed: Record<string, unknown>;
+  alreadyCompleted?: boolean;
+}
+export type FeishuAuthorizationStatus = 'valid' | 'expired' | 'identity_mismatch' | 'token_invalid' | 'unavailable';
+export interface FeishuAuthorization {
+  user: string;
+  status: FeishuAuthorizationStatus;
+  scopes: string[];
+  tokenStatus?: string;
+  verified: boolean;
+}
+export interface FeishuRevocation {
+  loggedOut: boolean;
+  upstreamConfirmed: false;
+}
 export const receiveKey = 'im.message.receive_v1';
 const OPEN = /^ou_[a-zA-Z0-9_-]{1,100}$/;
 const MSG = /^om_[a-zA-Z0-9_-]{1,120}$/;
@@ -63,12 +109,18 @@ function operation([command, verb, path = '']: string[]) {
     }
     if (/^\/open-apis\/contact\/v3\/departments\/[^/]+\/children$/.test(path)) return 'directory.departments';
     if (/^\/open-apis\/im\/v1\/chats\/[^/]+\/members$/.test(path)) return 'directory.members';
+    if (/^\/open-apis\/im\/v1\/chats\/[^/]+$/.test(path)) return 'im.chat';
     if (/^\/open-apis\/im\/v1\/messages\/[^/]+$/.test(path)) return 'im.message';
   }
   if (command === 'im' && (verb === '+messages-reply' || verb === '+messages-send')) return verb === '+messages-send' ? 'im.send' : 'im.reply';
+  if (command === 'im' && verb === 'messages' && path === 'patch') return 'im.patch';
   if (command === 'calendar' && verb === '+agenda') return 'calendar.agenda';
   if (command === 'docs' && verb === '+fetch') return 'docs.fetch';
+  if (command === 'docs' && verb === '+search') return 'docs.search';
   if (command === 'task' && verb === '+create') return 'task.create';
+  if (command === 'task' && verb === '+get-my-tasks') return 'task.list';
+  if (command === 'task' && (verb === '+update' || verb === '+complete')) return verb === '+update' ? 'task.update' : 'task.complete';
+  if (command === 'auth' && (verb === 'status' || verb === 'logout')) return `auth.${verb}`;
   if (command === 'event' && verb === 'stop') return 'event.stop';
   if (command === 'config' && verb === 'init') return 'config.init';
   return 'other';
@@ -167,6 +219,30 @@ function payload(response: unknown, identity: 'bot' | 'user') {
 export async function verifyUser(cfg: FeishuConfig, home: string, user: string, signal: AbortSignal) {
   const data = record(payload(await cliJSON(cfg, home, ['api', 'GET', '/open-apis/authen/v1/user_info', '--as', 'user'], signal), 'user'));
   if (!cfg.tenant || data.open_id !== user || data.tenant_key !== cfg.tenant) throw new Error('个人飞书身份不匹配，请重新绑定。');
+}
+export async function userAuthorization(cfg: FeishuConfig, home: string, user: string, signal: AbortSignal): Promise<FeishuAuthorization> {
+  const status = record(await cliJSON(cfg,home,['auth','status','--json','--verify'],signal));
+  const identity = record(record(status.identities).user);
+  if (identity.openId !== user) return {user,status:'identity_mismatch',scopes:[],verified:false};
+  const scopes = typeof identity.scope === 'string' ? identity.scope.split(/\s+/).filter(s => /^[a-z][a-z0-9_.:-]{1,200}$/i.test(s)).slice(0,100) : [];
+  const tokenStatus = typeof identity.tokenStatus === 'string' && /^(?:valid|needs_refresh|expired|ready)$/.test(identity.tokenStatus)
+    ? identity.tokenStatus : undefined;
+  if (identity.status === 'missing') return {user,status:'expired',scopes,...(tokenStatus && {tokenStatus}),verified:false};
+  if (identity.verified === false || identity.status === 'verify_failed') return {user,status:'token_invalid',scopes,...(tokenStatus && {tokenStatus}),verified:false};
+  if (identity.verified !== true || identity.available !== true) return {user,status:'unavailable',scopes,...(tokenStatus && {tokenStatus}),verified:false};
+  // The status command verifies the token but does not authenticate its open_id;
+  // only the normal user_info check can rule out a switched OAuth account.
+  await verifyUser(cfg,home,user,signal);
+  return {user,status:'valid',scopes,...(tokenStatus && {tokenStatus}),verified:true};
+}
+export async function revokeUser(cfg: FeishuConfig, home: string, user: string, signal: AbortSignal): Promise<FeishuRevocation> {
+  const authorization = await userAuthorization(cfg,home,user,signal);
+  if (authorization.status === 'identity_mismatch') throw new Error('个人飞书身份不匹配，请重新绑定。');
+  const result = record(await cliJSON(cfg,home,['auth','logout','--json'],signal));
+  if (result.ok !== true || typeof result.loggedOut !== 'boolean') throw unavailable();
+  // v1.0.100 attempts an upstream revoke but intentionally ignores its error.
+  // Never describe the successful local logout as confirmed server revocation.
+  return {loggedOut:result.loggedOut,upstreamConfirmed:false};
 }
 export const tenantKeyPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -317,6 +393,62 @@ function taskKey(tenant: string, user: string, key: string) {
   b[6] = (b[6]! & 15) | 128; b[8] = (b[8]! & 63) | 128;
   const h = b.toString('hex'); return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20,32)}`;
 }
+const pageToken = /^[\x21-\x7e]{1,2048}$/;
+function optionalPageToken(value: unknown) {
+  if (value === undefined || value === '') return undefined;
+  if (!matches(value,pageToken)) throw unavailable();
+  return value;
+}
+function searchURL(value: unknown) {
+  if (!text(value,2048)) throw unavailable();
+  let url; try { url = new URL(value); } catch { throw unavailable(); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+      !/^(?:[a-z\d-]+\.)*(?:feishu\.cn|larksuite\.com|larkoffice\.com)$/.test(url.hostname)) throw unavailable();
+  return url.href;
+}
+function cleanHighlight(value: unknown, max: number) {
+  return typeof value === 'string' && value.trim() && !/[\p{Cc}\p{Cf}]/u.test(value)
+    ? value.replace(/<\/?(?:h|hb)>/g,'').trim().slice(0,max) : undefined;
+}
+function documentHits(data: unknown): FeishuDocumentSearch {
+  const row = record(data);
+  if (!Array.isArray(row.results) || row.results.length > 20 || typeof row.has_more !== 'boolean') throw unavailable();
+  const items = row.results.map(value => {
+    const item = record(value), meta = record(item.result_meta);
+    const title = cleanHighlight(item.title_highlighted,500) ?? cleanHighlight(item.title,500);
+    const type = cleanHighlight(meta.doc_types,40) ?? cleanHighlight(item.entity_type,40);
+    const summary = cleanHighlight(item.summary_highlighted,1000);
+    const updatedAt = cleanHighlight(meta.update_time_iso,60);
+    if (!title) throw unavailable();
+    return {title,url:searchURL(meta.url),...(type && {type}),...(summary && {summary}),...(updatedAt && {updatedAt})};
+  });
+  const next = optionalPageToken(row.page_token);
+  return {items,hasMore:row.has_more,...(next && {pageToken:next})};
+}
+function taskTime(value: unknown) {
+  if (value === undefined) return undefined;
+  if (!text(value,60)) throw unavailable();
+  dateValue(value,true);
+  return value;
+}
+function taskItems(data: unknown): FeishuTaskList {
+  const row = record(data);
+  if (!Array.isArray(row.items) || row.items.length > 250 || typeof row.has_more !== 'boolean') throw unavailable();
+  const items = row.items.map(value => {
+    const item = record(value);
+    if (!matches(item.guid,UUID) || !text(item.summary,300) || typeof item.completed !== 'boolean') throw unavailable();
+    return {guid:item.guid,title:item.summary,completed:item.completed,
+      ...(item.due_at !== undefined && {due:taskTime(item.due_at)}),
+      ...(item.url !== undefined && item.url !== '' && {url:searchURL(item.url)})};
+  });
+  const next = optionalPageToken(row.page_token);
+  return {items,hasMore:row.has_more,...(next && {pageToken:next})};
+}
+function taskWriteReceipt(data: unknown, guid: string): FeishuTaskWriteReceipt {
+  const row = record(data);
+  if (row.guid !== guid) throw unavailable();
+  return {guid,confirmed:record(row.confirmed),...(typeof row.already_completed === 'boolean' && {alreadyCompleted:row.already_completed})};
+}
 export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: string[], signal: AbortSignal): Promise<unknown> } {
   if (!isAbsolute(cfg.credentials) || !isAbsolute(cfg.bin)) throw invalid();
   const botHome = join(cfg.credentials,'bot');
@@ -331,6 +463,12 @@ export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: stri
         const m = incoming(line,cfg.tenant,bot); if (m) receive(m);
       },state);
     },
+    async chatName(chat, signal) {
+      if (!matches(chat, CHAT)) throw invalid();
+      const data = record(payload(await cliJSON(cfg, botHome, ['api', 'GET', `/open-apis/im/v1/chats/${chat}`, '--as', 'bot'], signal), 'bot'));
+      const name = data.name;
+      return typeof name === 'string' && name.trim() && !/[\p{Cc}\p{Cf}]/u.test(name) ? name.trim().slice(0, 100) : undefined;
+    },
     async reply(m, body, signal) {
       if (m.tenant !== cfg.tenant || (!m.direct && (!m.mentioned || m.fixAction)) || !m.human || !matches(m.id, MSG) || !matches(m.chat,CHAT) || !text(body,24_000)) throw invalid();
       const card = {
@@ -340,6 +478,26 @@ export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: stri
       };
       const data = record(payload(await cliJSON(cfg, botHome, ['im','+messages-reply','--message-id',m.id,'--msg-type','interactive','--content',JSON.stringify(card),'--as','bot'], signal), 'bot'));
       if (!matches(data.message_id, MSG) || data.chat_id !== m.chat) throw unavailable();
+    },
+    async pending(m, signal) {
+      if (m.tenant !== cfg.tenant || !m.direct || !m.human || !matches(m.id, MSG) || !matches(m.chat, CHAT)) throw invalid();
+      const card = {
+        schema: '2.0',
+        header: { title: { tag: 'plain_text', content: 'Zenyatta' }, template: 'grey' },
+        body: { elements: [{ tag: 'markdown', content: '思考中…' }] },
+      };
+      const data = record(payload(await cliJSON(cfg, botHome, ['im','+messages-reply','--message-id',m.id,'--msg-type','interactive','--content',JSON.stringify(card),'--as','bot'], signal), 'bot'));
+      if (!matches(data.message_id, MSG) || data.chat_id !== m.chat) throw unavailable();
+      return data.message_id as string;
+    },
+    async patch(messageId, body, signal) {
+      if (!matches(messageId, MSG) || !text(body, 24_000)) throw invalid();
+      const card = {
+        schema: '2.0',
+        header: { title: { tag: 'plain_text', content: 'Zenyatta' }, template: 'blue' },
+        body: { elements: [{ tag: 'markdown', content: body }] },
+      };
+      await cliJSON(cfg, botHome, ['im','messages','patch','--message-id',messageId,'--data',JSON.stringify({ content: JSON.stringify(card) }),'--as','bot'], signal);
     },
     async agenda(user, start, end, signal) {
       const span = dateValue(end) - dateValue(start);
@@ -358,6 +516,51 @@ export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: stri
       const content = record(data.document).content;
       if (typeof content !== 'string') throw unavailable();
       return content.length <= 32000 ? content : content.slice(0,32000) + '\n[文档已截断，只能依据以上片段回答]';
+    },
+    async searchDocuments(user, query, signal) {
+      if (!text(query,200) || [...query].length > 30) throw invalid();
+      const data = await personal(user,['docs','+search','--query',query,'--page-size','20','--format','json'],signal);
+      return documentHits(data);
+    },
+    async listTasks(user, options, signal) {
+      if (options.query !== undefined && (!text(options.query,300) || [...options.query].length > 30)) throw invalid();
+      if (options.pageToken !== undefined && !matches(options.pageToken,pageToken)) throw invalid();
+      const args = ['task','+get-my-tasks','--complete','false','--page-limit','5','--format','json'];
+      if (options.query !== undefined) args.push('--query',options.query);
+      if (options.dueEnd !== undefined) { dateValue(options.dueEnd); args.push('--due-end',options.dueEnd); }
+      if (options.pageToken !== undefined) args.push('--page-token',options.pageToken);
+      return taskItems(await personal(user,args,signal));
+    },
+    async updateTask(user, guid, update, signal) {
+      if (!matches(guid,UUID) || Object.values(update).every(value => value === undefined)) throw invalid();
+      const args = ['task','+update','--task-id',guid,'--format','json'];
+      if (update.title !== undefined) {
+        if (!text(update.title,300)) throw invalid();
+        args.push('--summary',update.title);
+      }
+      if (update.due !== undefined) { dateValue(update.due,true); args.push('--due',update.due); }
+      if (update.description !== undefined) {
+        if (!text(update.description,4096)) throw invalid();
+        args.push('--description',update.description);
+      }
+      const data = record(await personal(user,args,signal));
+      if (!Array.isArray(data.tasks) || data.tasks.length !== 1) throw unavailable();
+      return taskWriteReceipt(data.tasks[0],guid);
+    },
+    async completeTask(user, guid, signal) {
+      if (!matches(guid,UUID)) throw invalid();
+      const data = record(await personal(user,['task','+complete','--task-id',guid,'--format','json'],signal));
+      if (data.status !== 'done' || !text(data.completed_at,60) || data.completed_at === '0') throw unavailable();
+      return taskWriteReceipt(data,guid);
+    },
+    async sendPrivateMessage(user, chat, body, key, signal) {
+      if (!matches(user,OPEN) || !matches(chat,CHAT) || !text(body,24_000) || !matches(key,/^[A-Za-z0-9_-]{1,50}$/)) throw invalid();
+      const detail = record(payload(await cliJSON(cfg,botHome,['api','GET',`/open-apis/im/v1/chats/${chat}`,'--as','bot'],signal),'bot'));
+      if (detail.chat_mode !== 'p2p' || detail.p2p_target_id !== user) throw invalid();
+      const data = record(payload(await cliJSON(cfg,botHome,['im','+messages-send','--chat-id',chat,'--markdown','-',
+        '--idempotency-key',key,'--as','bot'],signal,{stdin:body}),'bot'));
+      if (!matches(data.message_id,MSG) || data.chat_id !== chat) throw unavailable();
+      return data.message_id;
     },
     async react(messageId, emoji, signal) {
       if (!matches(messageId, MSG) || (emoji !== 'Get' && emoji !== 'DONE')) throw invalid();
