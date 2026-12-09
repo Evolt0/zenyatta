@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>登录 · Zenyatta 本机管理台</title>
+    <link rel="stylesheet" href="/console.css" />
+    <script defer src="/login.js"></script>
+  </head>
+  <body class="login">
+    <main class="auth-shell">
+      <section class="auth-art" aria-label="Zenyatta 本机管理台">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">Z</span
+          ><span>Zenyatta<small>AGENT CONSOLE</small></span>
+        </div>
+        <svg class="auth-orbit" viewBox="0 0 300 210" fill="none" aria-hidden="true">
+          <g transform="rotate(-23 150 106)">
+            <ellipse cx="150" cy="106" rx="139" ry="46" />
+            <ellipse cx="150" cy="106" rx="108" ry="35" />
+            <ellipse cx="150" cy="106" rx="78" ry="25" />
+          </g>
+          <ellipse cx="150" cy="106" rx="100" ry="34" transform="rotate(39 150 106)" />
+          <circle cx="150" cy="106" r="14" class="core" />
+          <circle cx="229" cy="49" r="6" class="sat" />
+          <circle cx="41" cy="151" r="4" class="sat" />
+        </svg>
+        <div>
+          <p class="eyebrow">PRIVATE WORKSPACE</p>
+          <h2>你的本机工作区</h2>
+          <p>管理飞书助手的用户、项目与会话。</p>
+        </div>
+      </section>
+      <section class="auth-form">
+        <p class="eyebrow"><i></i> ADMIN ACCESS</p>
+        <h1>管理员登录</h1>
+        <p>使用部署时在本机生成的管理密码。</p>
+        <form id="login">
+          <label for="password">管理密码</label
+          ><input type="password" id="password" required autofocus autocomplete="current-password" /><button
+            type="submit"
+          >
+            进入工作台 <span aria-hidden="true">→</span>
+          </button>
+          <p id="error" class="error" role="alert" hidden></p>
+        </form>
+        <p class="auth-note">仅本机访问 · 飞书账号不能登录此页面</p>
+      </section>
+    </main>
+  </body>
+</html>

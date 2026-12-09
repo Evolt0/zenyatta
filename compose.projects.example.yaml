@@ -1,0 +1,13 @@
+# Copy to compose.override.yaml for automatic loading. If that file already
+# exists, merge this volumes entry; do not overwrite existing configuration.
+# Set ZEN_PROJECT_PATH (an existing absolute host directory) in .env and use
+# a single, stable folder name such as orders for ZEN_PROJECT_NAME.
+services:
+  assistant:
+    volumes:
+      - type: bind
+        source: "${ZEN_PROJECT_PATH:?Set ZEN_PROJECT_PATH to an existing host project directory}"
+        target: "/projects/${ZEN_PROJECT_NAME:-orders}"
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,0 +1,51 @@
+services:
+  assistant:
+    image: zenyatta-assistant:local
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${ZEN_PORT:-8787}:8787"
+    environment:
+      ZEN_BIND: 0.0.0.0
+      ZEN_PORT: 8787
+      ZEN_DATA: /data
+      ZEN_CREDENTIALS: /credentials
+      ZEN_PROJECTS: /projects
+      ZEN_TENANT: ${ZEN_TENANT:-}
+      ZEN_ZONE: ${ZEN_ZONE:-Asia/Shanghai}
+      ZEN_MODEL: ${ZEN_MODEL:-}
+      ZEN_MODEL_URL: ${ZEN_MODEL_URL:-}
+      ZEN_MODEL_LOCAL: ${ZEN_MODEL_LOCAL:-false}
+      ZEN_MODEL_KEY_FILE: ${ZEN_MODEL_KEY_FILE:-}
+      ZEN_MENTION_CHATS: ${ZEN_MENTION_CHATS:-}
+      ZEN_KNOWLEDGE_FILE: ${ZEN_KNOWLEDGE_FILE:-}
+      ZEN_FIX_TARGETS_FILE: ${ZEN_FIX_TARGETS_FILE:-}
+      ZEN_GITHUB_TOKEN_FILE: ${ZEN_GITHUB_TOKEN_FILE:-}
+      ZEN_GRAFANA_URL: ${ZEN_GRAFANA_URL:-https://grafana.financifyx.com}
+      ZEN_GRAFANA_TOKEN_FILE: /run/secrets/grafana_token
+      ZEN_LOKI_PROD_UID: ${ZEN_LOKI_PROD_UID:-aeczyoczsuby8f}
+      ZEN_AUDIT_SERVICES: ${ZEN_AUDIT_SERVICES:-hermes-arke,hermes-livechat,hermes-email}
+      ZEN_SENTRY_URL: ${ZEN_SENTRY_URL:-https://sentry.financifyx.com}
+      ZEN_SENTRY_ORG: ${ZEN_SENTRY_ORG:-sentry}
+      ZEN_SENTRY_PROJECTS: ${ZEN_SENTRY_PROJECTS:-13,47}
+      ZEN_SENTRY_TOKEN_FILE: /run/secrets/sentry_token
+      ZEN_HOST_AGENT_URL: ${ZEN_HOST_AGENT_URL:-http://host.docker.internal:8791}
+      ZEN_HOST_AGENT_TOKEN_FILE: /run/secrets/host_agent_token
+    volumes:
+      - state:/data
+      - credentials:/credentials
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777,size=128m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    stop_grace_period: 25s
+volumes:
+  state:
+  credentials:

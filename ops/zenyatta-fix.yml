@@ -1,0 +1,121 @@
+# Install at .github/workflows/zenyatta-fix.yml on the protected default branch.
+name: Zenyatta fix
+run-name: Zenyatta fix ${{ inputs.request_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      request_id: { type: string, required: true, description: 'Single-use UUID v4' }
+      patch: { type: string, required: true, description: 'Consented UTF-8 unified diff' }
+permissions: {}
+jobs:
+  fix:
+    if: github.ref_type == 'branch' && github.ref_protected && github.ref_name == github.event.repository.default_branch && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    permissions:
+      contents: write
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Stage only regular source-file changes in a private Git index
+        id: candidate
+        env:
+          PATCH_ROOT: ${{ vars.ZENYATTA_PATCH_ROOT }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          node --input-type=module - <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+          const env = process.env;
+          const {request_id: id, patch} = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')).inputs;
+          const root = env.PATCH_ROOT;
+          const safePath = /^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+          const sensitive = /(?:^|\/)(?:CODEOWNERS|credentials?(?:\.[^/]*)?|secrets?(?:\.[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?)(?:\/|$)|\.(?:pem|key|p12|pfx|keystore)$/i;
+          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id) || !root || !safePath.test(root)) throw Error('Invalid request ID or source root');
+          if (typeof patch !== 'string' || Buffer.byteLength(patch) > 49152 || !patch.endsWith('\n') || /[\x00-\x08\x0b-\x1f\x7f]/.test(patch) || !/^@@ -\d/m.test(patch) || /^(?:GIT binary patch|Binary files|rename |copy |old mode|new mode)/m.test(patch)) throw Error('Not an accepted text patch');
+          const opts = {cwd: env.GITHUB_WORKSPACE, encoding: 'utf8', stdio: ['pipe','pipe','ignore'], maxBuffer: 16 * 1024 * 1024,
+            env: {...env, GIT_INDEX_FILE: `${env.RUNNER_TEMP}/candidate.index`, GIT_AUTHOR_NAME: 'github-actions[bot]', GIT_COMMITTER_NAME: 'github-actions[bot]', GIT_AUTHOR_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com', GIT_COMMITTER_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com'}};
+          const git = (args, input) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {...opts, input});
+          git(['read-tree', env.GITHUB_SHA]);
+          git(['apply','--cached','--whitespace=nowarn','-'], patch);
+          const changes = git(['diff-index','--cached','--raw','--no-renames','-z',env.GITHUB_SHA,'--']).split('\0');
+          if (changes.length < 3 || changes.pop() !== '' || changes.length % 2) throw Error('Empty or malformed patch');
+          for (let i=0; i<changes.length; i+=2) {
+            const meta = /^:(000000|100644|100755) (000000|100644|100755) [a-f\d]+ [a-f\d]+ [AMD]$/.exec(changes[i]);
+            const path = changes[i+1];
+            if (!meta || (meta[1] !== meta[2] && !(meta[1] === '000000' && meta[2] === '100644') && meta[2] !== '000000') ||
+                !path.startsWith(root + '/') || !safePath.test(path) || path.length > 240 || sensitive.test(path)) throw Error('Change outside permitted source policy');
+          }
+          // Do not send symlinks, submodules, or archive substitutions to a compiler.
+          if (git(['ls-files','--stage','-z']).split('\0').some(row => row && !/^100(?:644|755) /.test(row))) throw Error('Only regular-file repositories are supported');
+          writeFileSync(`${env.GITHUB_WORKSPACE}/.git/info/attributes`, '* -export-ignore -export-subst\n');
+          const tree = git(['write-tree']).trim();
+          const digest = createHash('sha256').update(patch).digest('hex');
+          const commit = git(['commit-tree',tree,'-p',env.GITHUB_SHA,'-m',`Zenyatta fix ${id}`,'-m',`Patch-SHA256: ${digest}`]).trim();
+          if (!/^[0-9a-f]{40}$/.test(commit)) throw Error('Missing candidate commit');
+          appendFileSync(env.GITHUB_OUTPUT, `commit=${commit}\n`);
+          NODE
+      - name: Compile and unit-test independent copies offline
+        env:
+          CANDIDATE: ${{ steps.candidate.outputs.commit }}
+          IMAGE: ${{ vars.ZENYATTA_CI_IMAGE }}
+          COMPILE: ${{ vars.ZENYATTA_COMPILE }}
+          UNIT_TEST: ${{ vars.ZENYATTA_UNIT_TEST }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          [[ "$IMAGE" =~ ^[a-z0-9][a-z0-9._:/-]*@sha256:[a-f0-9]{64}$ && -n "$COMPILE" && -n "$UNIT_TEST" ]]
+          docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull "$IMAGE" >/dev/null
+          [[ "$(docker image inspect --format '{{if .Config.Volumes}}volumes{{else}}none{{end}}' "$IMAGE")" == none ]]
+          check() {
+            git -C "$GITHUB_WORKSPACE" archive --format=tar "$CANDIDATE" | \
+              timeout --kill-after=10s 8m docker run -i --rm --pull=never --log-driver=none \
+                --network=none --read-only --user=65534:65534 --cap-drop=ALL --security-opt=no-new-privileges \
+                --pids-limit=256 --cpus=2 --memory=3g --memory-swap=3g --no-healthcheck \
+                --tmpfs=/work:rw,nodev,nosuid,size=1g,mode=1777 --tmpfs=/tmp:rw,nodev,nosuid,size=256m,mode=1777 \
+                --env HOME=/tmp --workdir=/work --entrypoint=/bin/sh "$IMAGE" -ec \
+                'tar --no-same-owner -xf -; exec /bin/sh -ec "$1"' check "$1" >/dev/null 2>&1
+          }
+          echo 'Compiling candidate'
+          check "$COMPILE"
+          echo 'Running unit tests on a fresh copy'
+          check "$UNIT_TEST"
+      - name: Publish tested commit ${{ steps.candidate.outputs.commit }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ steps.candidate.outputs.commit }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          node --input-type=module - <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          const {GH_TOKEN: token, GITHUB_REPOSITORY: repo, GITHUB_REF_NAME: base, GITHUB_SHA: parent, CANDIDATE: commit, REQUEST_ID: id} = process.env;
+          const head = `zenyatta/fix-${id}`;
+          const api = `https://api.github.com/repos/${repo}`;
+          const headers = {Authorization:`Bearer ${token}`, Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10','Content-Type':'application/json'};
+          const read = await fetch(`${api}/branches/${encodeURIComponent(base)}`, {headers, redirect:'error', signal:AbortSignal.timeout(12000)});
+          if (!read.ok) throw Error('Cannot verify current base');
+          const branch = await read.json();
+          if (!branch.protected || branch.commit.sha !== parent) throw Error('Protected base moved; no publication');
+          // Explicit URL, no hooks, credentials only in this child's environment; never overwrite a branch.
+          const ref = `refs/heads/${head}`;
+          const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
+          execFileSync('git', ['-c','core.hooksPath=/dev/null','-c','http.followRedirects=false','push',`--force-with-lease=${ref}:`,`https://github.com/${repo}.git`,`${commit}:${ref}`],
+            {cwd:process.env.GITHUB_WORKSPACE, stdio:'ignore', timeout:60000, env:{...process.env,GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'http.https://github.com/.extraheader',GIT_CONFIG_VALUE_0:`Authorization: Basic ${basic}`,GIT_TERMINAL_PROMPT:'0'}});
+          const res = await fetch(`${api}/pulls`, {method:'POST',headers,redirect:'error',signal:AbortSignal.timeout(12000),
+            body:JSON.stringify({base,head,title:`Zenyatta fix ${id}`,body:'The isolated compile and unit-test commands passed. Review the exact changes and run required branch checks before merging.',maintainer_can_modify:false})});
+          if (res.status !== 201) throw Error(`PR creation not acknowledged (HTTP ${res.status}); inspect the branch manually`);
+          const pr = await res.json();
+          if (pr.base.ref !== base || pr.head.ref !== head || pr.head.sha !== commit || pr.head.repo.full_name !== repo || pr.base.repo.full_name !== repo) throw Error('Unexpected PR receipt');
+          NODE

@@ -1,0 +1,10 @@
+**
+!package.json
+!package-lock.json
+!Dockerfile
+!src/
+!src/**
+!web/
+!web/**
+!ops/
+!ops/install-cli.sh

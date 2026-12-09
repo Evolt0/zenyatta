@@ -1,0 +1,11 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.runtime/
+coverage/
+*.tsbuildinfo
+compose.override.yaml
+
+# Local daily-audit config (may contain a Feishu chat id)
+ops/daily-audit/config.json

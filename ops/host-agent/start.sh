@@ -1,0 +1,25 @@
+#!/bin/sh
+# Starts the host-side omp/agy bridge. Run this from a normal desktop terminal;
+# it needs the host's omp/agy login and macOS environment.
+set -eu
+PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+STATE="$HOME/.local/state/zenyatta-host-agent"
+CONFIG="$HOME/.config/zenyatta"
+mkdir -p "$STATE" "$CONFIG"
+chmod 700 "$STATE" "$CONFIG"
+TOKEN="$CONFIG/host-agent-token"
+if [ ! -s "$TOKEN" ]; then
+  umask 077
+  openssl rand -hex 32 > "$TOKEN"
+fi
+chmod 600 "$TOKEN"
+export ZEN_HOST_AGENT_TOKEN_FILE="$TOKEN"
+export ZEN_HOST_AGENT_PORT="${ZEN_HOST_AGENT_PORT:-8791}"
+if [ -s "$TOKEN" ] && curl -sS --max-time 2 -H "Authorization: Bearer $(cat "$TOKEN")" "http://127.0.0.1:${ZEN_HOST_AGENT_PORT:-8791}/health" >/dev/null 2>&1; then
+  echo "宿主代理已在运行"
+  exit 0
+fi
+export ZEN_HOST_AGENT_PROJECTS="${ZEN_HOST_AGENT_PROJECTS:-{\"hermes\":\"/Users/mac/work/hermes\",\"hermes-arke\":\"/Users/mac/work/hermes-arke\"}}"
+exec node "$ROOT/ops/host-agent/bridge.mjs"
