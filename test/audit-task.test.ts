@@ -75,3 +75,27 @@ test('upgrades an audit task table created before the heartbeat column', (t) => 
     store.close();
   }
 });
+
+
+test('chat history persists, pages backwards and clears per chat', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'zen-history-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'state.sqlite');
+  const store = new Store(path, 'tenant');
+  try {
+    store.appendHistory('ou_a', 'oc_1', 'user', '第一条');
+    store.appendHistory('ou_a', 'oc_1', 'sent', '第二条');
+    store.appendHistory('ou_a', 'oc_2', 'user', '别的会话');
+    const all = store.history('ou_a', 'oc_1', 0, 200);
+    assert.deepEqual(all.map((e) => e.text), ['第一条', '第二条']);
+    const older = store.history('ou_a', 'oc_1', all[1]!.seq, 200);
+    assert.deepEqual(older.map((e) => e.text), ['第一条']);
+    store.clearHistory('ou_a', 'oc_1');
+    assert.deepEqual(store.history('ou_a', 'oc_1', 0, 200), []);
+    assert.equal(store.history('ou_a', 'oc_2', 0, 200).length, 1);
+  } finally { store.close(); }
+  const reopened = new Store(path, 'tenant');
+  try {
+    assert.equal(reopened.history('ou_a', 'oc_2', 0, 200).length, 1);
+  } finally { reopened.close(); }
+});

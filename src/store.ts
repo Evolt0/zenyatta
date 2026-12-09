@@ -332,8 +332,8 @@ export class Store {
   }
   history(user: string, chat: string, before: number, limit: number): LiveEvent[] {
     return this.many<LiveEvent>(
-      'SELECT seq,time,user,chat,kind,text FROM chat_history WHERE user=? AND chat=? AND (?=0 OR seq<?) ORDER BY seq DESC LIMIT ?',
-      user, chat, before, limit
+      'SELECT seq,time,user,chat,kind,text FROM chat_history WHERE user=? AND chat=? AND (CAST(? AS INTEGER)=0 OR seq<CAST(? AS INTEGER)) ORDER BY seq DESC LIMIT ?',
+      user, chat, before, before, limit
     ).reverse();
   }
   clearHistory(user: string, chat?: string) {

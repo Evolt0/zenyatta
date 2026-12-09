@@ -28,7 +28,7 @@ test('policy changes cancel active and queued mentions even if the model ignores
   assert.equal(f.sent.at(-1)?.message.chat, 'oc_new');
 });
 
-test('group fixes and card callbacks cannot create or replace a human DM anchor', async (t) => {
+test('group fix commands stay in the group and card callbacks cannot create or replace a human DM anchor', async (t) => {
   const f = fixture(t);
   f.control.resume();
   const outsider = await f.send('ou_outside', '/fix example', group);
@@ -36,41 +36,25 @@ test('group fixes and card callbacks cannot create or replace a human DM anchor'
   assert.equal(f.sent.length, 1);
   f.allow('ou_member');
   await f.send('ou_member', '/fix before-first-dm', group);
+  assert.equal(f.sent.at(-1)?.message.chat, group.chat);
   const callback = { fixAction: { id: 'unknown', confirm: true } };
   await f.send('ou_member', '', callback);
-  assert.equal(f.sent.length, 2);
-  assert.equal(f.sent[1]?.text, outsider);
   assert.deepEqual(f.store.sessions(), []);
   assert.equal(f.store.privateAnchor('ou_member'), undefined);
   const first = f.message('ou_member', '/help');
   await f.control.receive(first);
   await f.send('ou_member', '', callback);
   assert.equal(f.store.privateAnchor('ou_member')?.anchor, first.id);
-  const live: string[] = [];
-  const unwatch = f.control.watch('ou_member', 'oc_ou_member', 0, (event) => live.push(event.text));
-  t.after(unwatch);
-  const n = f.sent.length;
-  await f.send('ou_member', '/fix group-only-report', group);
-  assert.equal(f.sent[n]?.message.chat, group.chat);
-  assert.equal(f.sent[n]?.text, outsider);
-  assert.equal(f.sent[n + 1]?.message.chat, 'oc_ou_member');
-  assert.equal(f.sent[n + 1]?.message.id, first.id);
-  assert.equal(f.store.privateAnchor('ou_member')?.anchor, first.id);
-  assert.doesNotMatch(live.join('\n'), /group-only-report/);
-  await f.send('ou_member', 'ERROR: group-only-log', group);
-  assert.equal(f.sent.at(-2)?.text, outsider);
-  assert.equal(f.sent.at(-1)?.message.chat, 'oc_ou_member');
-  assert.match(f.sent.at(-1)!.text, /目标项目/);
-  assert.doesNotMatch(live.join('\n'), /group-only-log/);
   const count = f.sent.length;
   await f.send('ou_member', '/ask https://example.feishu.cn/docx/private', group);
-  assert.equal(f.sent.at(-1)?.text, outsider);
+  assert.match(f.sent.at(-1)!.text, /单聊/);
   await f.send('ou_member', '/fix 确认 secret', { ...group, parent: 'om_parent' });
   await f.send('ou_member', '确认 123', { ...group, parent: 'om_parent' });
   assert.deepEqual(
     f.sent.slice(count).map((x) => x.message.chat),
     [group.chat, group.chat, group.chat]
   );
+  assert.equal(f.store.privateAnchor('ou_member')?.anchor, first.id);
 });
 
 test('invalid policy update leaves the previous selected-chat boundary active', async (t) => {

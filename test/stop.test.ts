@@ -59,6 +59,6 @@ test('a failed first reply leaves the real DM watchable but never marks it sent 
   assert.deepEqual(events.map((e) => e.kind), ['user', 'generating', 'failed']);
   assert.equal(events[0]?.text, first.text);
   f.feishu.reply = reply;
-  assert.match(await f.send('ou_a', '再试'), /业务答复[\s\S]*管理员可实时查看/);
+  assert.match(await f.send('ou_a', '再试'), /业务答复/);
   assert.equal(await f.send('ou_a', '继续'), '业务答复');
 });

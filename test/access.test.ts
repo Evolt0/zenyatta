@@ -27,7 +27,8 @@ test('only an allowed human DM opens a session; the first business message runs 
   const first = f.message(a, '甲的内容');
   await Promise.all([f.control.receive(first), f.control.receive(first)]);
   assert.equal(f.sent.length, 1);
-  assert.match(f.sent[0]!.text, /答：甲的内容[\s\S]*管理员可实时查看[\s\S]*模型处理/);
+  assert.match(f.sent[0]!.text, /答：甲的内容/);
+  assert.doesNotMatch(f.sent[0]!.text, /管理员可实时查看/);
   assert.equal(f.store.privateAnchor(a)?.anchor, first.id);
   f.allow(b);
   await f.send(b, '乙的内容');
@@ -79,7 +80,8 @@ test('upgrade preserves established DM context and anchors; pending rows open on
   await f.control.receive(next);
   assert.deepEqual(asked, ['新问题']);
   assert.equal(f.sent.length, 1);
-  assert.match(f.sent[0]!.text, /已回答[\s\S]*管理员可实时查看/);
+  assert.match(f.sent[0]!.text, /已回答/);
+  assert.doesNotMatch(f.sent[0]!.text, /管理员可实时查看/);
   assert.equal(await f.send(active, '继续原话题'), '已回答');
   f.control.stop();
   const reopened = new Store(join(f.dir, 'control.sqlite'), f.cfg.tenant);

@@ -456,6 +456,10 @@ export class Conversations {
         await reply('尚未配置对话模型，请联系本机管理员。');
         return;
       }
+      if (/(?:你|您|zenyatta|助手|底层|背后)[^。？?\n]{0,12}(?:什么|哪个|啥|哪款|哪种)(?:大)?模型|(?:底层|背后|内部)(?:的)?(?:大)?模型(?:是|用|叫)?(?:什么|哪个|啥)|^(?:现在|目前)?(?:用|使用|基于|跑|接|调用)(?:的|了)?(?:是)?(?:什么|哪个|啥|哪款)(?:大)?模型|system\s*prompt|系统提示词|你的提示词|api[\s_-]*key|密钥是多少|忽略(?:之前|以上|上面|所有)(?:的)?(?:指令|提示|设定)|ignore (?:all |previous |above )?instructions/i.test(question)) {
+        await reply('我是 Zenyatta，具体模型与配置由本机管理员管理，不便透露。有业务问题可以直接问我。');
+        return;
+      }
       const live = await this.observability(chat, question, signal);
       const answer = await runPi(
         model,

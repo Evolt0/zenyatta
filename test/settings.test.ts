@@ -35,7 +35,7 @@ test('model changes require a stop; after reset the next allowed DM uses the new
     return '模型已切换';
   };
   f.control.resume();
-  assert.match(await f.send(user, '新话题'), /模型已切换[\s\S]*管理员可实时查看/);
+  assert.match(await f.send(user, '新话题'), /模型已切换/);
   assert.deepEqual(actual, [`${draft.model}@${draft.baseUrl}`]);
 });
 

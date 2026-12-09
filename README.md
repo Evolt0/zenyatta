@@ -1,20 +1,131 @@
 # Zenyatta
 
-在本机 Docker 运行的飞书助手。管理员在网页配置单聊名单和项目权限，可实时查看已建立的单聊或立即急停。名单用户从第一条消息起即可使用，不必回复“同意”；访问个人日程、文档和任务仍使用提问者自己的飞书授权。
+**跑在你自己机器上的飞书私人助理。** 一个 Docker 容器 + 一个本机管理台：你在飞书里提问、查项目代码、让实机代理干活；谁能用、能看什么、能不能动手，全部由你在网页上控制。
+
+管理台：
+
+![Zenyatta 本机管理台](docs/reference/console-preview.png)
+
+---
+
+## 能做什么
+
+| 在飞书里发 | 助手做什么 |
+| --- | --- |
+| 直接提问，或 `/ask <问题>` | 读取**你获准的本机项目代码**与资料库回答，附来源 |
+| 「我今天有什么日程」 | 用**你本人的飞书授权**查日历；发云文档链接可总结 |
+| 「记个待办：周五前交周报」 | 只出草案，回复 `确认 编号` 才真的创建 |
+| 群里 @机器人 | 只回答通用问题，**不读任何单聊资料和项目文件** |
+| `/work omp <项目> <任务>` | 交给宿主上的 `omp` / `agy` 实机执行，带任务号 |
+| `/stop [任务ID]` | 停止排队中或执行中的任务 |
+| `/new` 或 `/clear` | 清掉当前会话上下文和未确认草案 |
+| `/help` | 在飞书里查看完整指令 |
+
+生产排障也能问：prod 的 Grafana/Loki 错误样本、Sentry 未解决 Issue，以及每天定时的自动巡检报告。
+
+## 两分钟跑起来
+
+要求：本机装好 Docker（Docker Desktop 或 OrbStack）。日常只用容器；直接开发再装 Node.js 24.12+，见[开发](#开发)。
 
 ```sh
 docker compose up -d --build
+```
+
+```sh
+# 首次启动自动生成随机管理密码（base64url，43 位）
 docker compose exec -T assistant cat /data/admin-password
 ```
 
-在本机打开 **http://127.0.0.1:8787**，用本机生成的管理密码登录。在 **系统设置** 配置并测试模型，再用飞书自建应用的 App ID 和 App Secret 验证机器人，所属企业自动识别。初始单聊名单为空、助手停用。只读挂载只提供候选项目，不会自动授予用户访问权限。
+打开 **http://127.0.0.1:8787**，用上面的密码登录。管理端口只绑 `127.0.0.1`；改端口用 `ZEN_PORT`。
 
-- [部署、绑定飞书、挂载项目和恢复](docs/runbooks/deployment.md)
-- [只读挂载一个本机项目的 Compose 模板](compose.projects.example.yaml) · [飞书权限核对与群聊边界](docs/reference/feishu-permissions.md)
+**首次启动时助手是「已停止」，名单为空，模型未配置——这不是故障。** 按下面顺序接好再恢复：
+
+| 步骤 | 在哪里 | 做什么 |
+| --- | --- | --- |
+| 1 | 飞书开放平台 | 自建应用开机器人、长连接消息事件、可刷新用户令牌；开通 `tenant:tenant:readonly`、`im:message.p2p_msg:readonly`、`im:message:send_as_bot`，发布到需要的人员范围 |
+| 2 | 管理台 → 系统设置 | 填模型 ID 和 OpenAI 兼容基础地址，「测试连接」通过后保存；本机模型可用 `http://host.docker.internal:11434/v1` |
+| 3 | 管理台 → 系统设置 → 飞书应用 | 填 App ID、App Secret，「验证并保存」；**所属企业自动识别，不用找 tenant_key** |
+| 4 | 管理台 → 单聊名单 → 添加用户 | 从飞书通讯录选人，或手工填 `open_id`，保存并启用 |
+| 5 | 顶栏「恢复运行」 | 名单里的人直接发消息即可，**不需要先回复「同意」** |
+
+需要读某人的日历、文档、任务时，在系统设置里给该用户单独发个人 OAuth 授权链接；**只聊天、读项目不需要个人授权**。完整权限和群聊边界见[飞书权限核对](docs/reference/feishu-permissions.md)。
+
+## 让助手读你的本机项目
+
+**先挂载，再授权，两步缺一不可。** 默认 Compose 不挂任何项目，也不会扫描你的磁盘或要 Docker socket。
+
+```sh
+# 1. 没有 override 才复制；已有则只合并 volumes 条目
+cp -n compose.projects.example.yaml compose.override.yaml
+```
+
+```dotenv
+# 2. .env：宿主机上已存在的目录 + 单段固定名字
+ZEN_PROJECT_PATH=/absolute/path/to/orders
+ZEN_PROJECT_NAME=orders
+```
+
+```sh
+# 3. 重建容器使挂载生效（不用 down -v）
+docker compose config -q && docker compose up -d
+```
+
+```text
+4. 管理台 → 项目授权：把 orders 授予具体用户
+```
+
+挂载是只读的（`read_only: true`）。`挂载 ≠ 授权`：挂载只是把目录列成候选，谁在网页上被授权，谁才读得到。
+
+## 边界：什么不会做
+
+- **每次启动都是停用状态**，不自动派发任何工作；「全局急停」停助手但不停管理台。
+- 本机项目**只读**；要改代码走 `/work`（实机代理，需单独开通用户）或 `/fix`（GitHub 隔离 PR，默认未开放）。
+- 单聊准入 ≠ 个人 OAuth ≠ 项目授权，三层各自独立；个人资源失败时查的是**当事人自己的**授权。
+- 换模型、换地址或改本地信任范围会清掉旧上下文，不把旧资料带给新模型；密钥不回显，改地址不会带走旧密钥。
+- 容器只读根文件系统、无 capabilities、`no-new-privileges`；凭据单独存 `credentials` 卷，不进聊天和日志。
+- 管理台保留最近 30 天单聊历史供查看；不关闭管理台也能随时急停。
+
+## 数据与升级
+
+```sh
+docker compose up -d --build   # 更新：重建镜像，数据保留
+docker compose down            # 停止：卷保留
+```
+
+| Docker 卷 | 内容 |
+| --- | --- |
+| `state` | SQLite：名单、项目授权、会话线索、单聊历史、待确认动作、巡检报告 |
+| `credentials` | 模型密钥、飞书 CLI 凭据 |
+
+**不要 `down -v`**——删卷即丢全部配置；不同飞书企业不要共用数据卷。常用环境变量：`ZEN_PORT`、`ZEN_ZONE`（默认 `Asia/Shanghai`）、`ZEN_MODEL` / `ZEN_MODEL_URL` / `ZEN_MODEL_KEY_FILE`（模型初值）。
+
+## 开发
+
+```sh
+npm ci
+npm run check    # tsc --noEmit
+npm test         # node --test test/*.test.ts
+npm start        # 裸跑：仅监听本机，状态写 .runtime/；飞书 CLI 完整环境在容器里
+```
+
+技术栈：TypeScript，Node.js ≥24.12 原生执行 `.ts` 源码；`@earendil-works/pi-agent-core` 驱动模型工具调用；SQLite 存储；管理台用原生 HTTP + 无构建前端；飞书消息走容器内的 `lark-cli` 长连接。
+
+```text
+src/main.ts        装配：设置、存储、飞书、模型、审计、实机代理 → HTTP 管理台
+src/pi.ts          模型调用与工具白名单（list_files / read_file / agenda …）
+src/control.ts     准入、项目授权、会话、急停
+src/web.ts         管理台 HTTP API（含 /api/history 分页）
+web/               管理台前端
+ops/               宿主桥、GitHub Actions 修复模板、CLI 安装
+docs/              部署、权限、巡检、实机代理等手册
+```
+
+## 文档
+
+- [部署、绑定飞书、挂载项目、恢复与故障排查](docs/runbooks/deployment.md)
+- [飞书权限核对与群聊边界](docs/reference/feishu-permissions.md)
+- [实机代理 omp / agy（/work）](docs/runbooks/host-agent.md)
+- [每日生产错误巡检](docs/runbooks/daily-audit.md)
 - [研发指令、资料来源和访问码](docs/runbooks/research-commands.md)
 - [给指定仓库启用隔离修复和 GitHub PR](docs/runbooks/fix-runner.md)
-- [每日生产错误巡检](docs/runbooks/daily-audit.md)
-- [实机代理（omp / agy）](docs/runbooks/host-agent.md)
-- [文档索引](docs/INDEX.md)
-
-开发环境使用 Node.js 24.12 或以上：`npm ci`、`npm run check`、`npm test`。`npm start` 默认仅监听本机，状态写入 `.runtime/`；完整飞书 CLI 运行环境在容器中。
+- [项目规划与验收](docs/requirements/planned/personal-assistant-roadmap.md) · [文档索引](docs/INDEX.md)
