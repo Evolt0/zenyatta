@@ -6,6 +6,8 @@
     <title>Zenyatta · 本机管理台</title>
     <link rel="stylesheet" href="/console.css" />
     <script defer src="/access.js"></script>
+    <script defer src="/schedule.js"></script>
+    <script defer src="/host-agent.js"></script>
     <script defer src="/console.js"></script>
     <script defer src="/settings.js"></script>
   </head>
@@ -111,7 +113,7 @@
               <div class="hero-copy">
                 <p class="eyebrow"><i></i> WORKSPACE OVERVIEW</p>
                 <h1>助手工作台</h1>
-                <p>管理 Zenyatta 的访问权限，查看飞书连接与会话。</p>
+                <p>未绑定飞书机器人时，助手保持停止。首次绑定成功后自动启动，此后默认运行。助手只回复已启用用户的单聊，以及获准群聊中 @ 机器人的消息。</p>
                 <a class="hero-link" href="#people">管理单聊准入 <span aria-hidden="true">→</span></a>
               </div>
               <svg class="orbit" viewBox="0 0 320 175" fill="none" aria-hidden="true">
@@ -145,6 +147,11 @@
                 ><span class="metric-label">可查看会话<strong id="sessionCount">—</strong></span
                 ><span class="metric-arrow" aria-hidden="true">↗</span></a
               >
+            </div>
+            <div class="maintenance-note">
+              <svg class="ico" aria-hidden="true"><use href="#i-lock" /></svg>
+              <div><strong>「全局急停」一键停止聊天回复，无需确认。</strong>
+                <p>重启后仍保持停止，直到手动点击「恢复运行」并确认。急停不会中断每日巡检、数据报表或正在执行的远程任务。</p></div>
             </div>
             <div class="overview-grid">
               <section class="panel">
@@ -265,7 +272,7 @@ ZEN_PROJECT_NAME=orders</pre>
               <div>
                 <p class="eyebrow"><i></i> SCHEDULED WORK</p>
                 <h1>定时任务</h1>
-                <p>每天按本机时区执行只读巡检，并把日报推送到指定会话。</p>
+                <p>每天按本机时区执行只读巡检与数据报表，并推送到指定会话或群。</p>
               </div>
             </div>
             <div class="settings-grid">
@@ -286,6 +293,26 @@ ZEN_PROJECT_NAME=orders</pre>
                 <p id="auditStatus" class="settings-result" role="status" hidden></p>
                 <p class="settings-foot">调度器随容器启动，保存后 20 秒内生效；停止会中止正在执行的查询。日报查 prod 的 Loki 错误与 Sentry 未解决 Issue。</p>
               </section>
+              <section class="panel schedule-panel" aria-labelledby="reportHeading">
+                <header class="panel-head"><div><p class="eyebrow">02 / DATA REPORT</p><h2 id="reportHeading">LiveChat 数据报表</h2></div>
+                  <span class="icon-tile mint"><svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg></span></header>
+                <form id="reportForm" method="post">
+                  <fieldset class="settings-fields">
+                    <label class="check"><input id="reportEnabled" type="checkbox" />启用每日报表</label>
+                    <label>机构代码<input id="reportOrg" type="text" maxlength="64" placeholder="机构编码" autocomplete="off" spellcheck="false" /></label>
+                    <label>数据窗口（天，1 = 触发前 24 小时）<input id="reportDays" type="number" min="1" max="7" value="1" /></label>
+                    <label>执行时间<input id="reportTime" type="text" inputmode="numeric" pattern="(?:[01][0-9]|2[0-3]):[0-5][0-9]" maxlength="5" placeholder="10:10" autocomplete="off" spellcheck="false" required /></label>
+                    <label>结果推送到<select id="reportChat"><option value="">仅保存报告，不发送</option></select></label>
+                    <p class="hint">从 Hologres 只读拉取该机构 LiveChat 会话与消息，生成交互式 HTML 诊断报告；推送时发送摘要 + HTML 文件到所选群或单聊，不经过模型。需已配置 Hologres 连接。</p>
+                    <div class="settings-actions"><button id="saveReport" type="submit">保存设置</button>
+                      <button id="runReport" type="button" class="quiet">立即运行</button>
+                      <button id="stopReport" type="button" class="quiet remove">停止任务</button>
+                      <button id="downloadReport" type="button" class="quiet" disabled>下载最近报告</button></div>
+                  </fieldset>
+                </form>
+                <p id="reportStatus" class="settings-result" role="status" hidden></p>
+                <p class="settings-foot">调度器随容器启动，保存后 20 秒内生效；报告保存在容器 /data/reports。窗口为触发时刻往前 N×24 小时（默认 1 天），标签按机构时区显示。</p>
+              </section>
             </div>
           </section>
           <section id="agents" class="page" aria-label="实机代理" hidden>
@@ -302,7 +329,7 @@ ZEN_PROJECT_NAME=orders</pre>
                   <span class="icon-tile plum"><svg class="ico" aria-hidden="true"><use href="#i-terminal" /></svg></span></header>
                 <p id="hostAgentStatus" class="settings-result" role="status" hidden></p>
                 <form id="hostAgentForm">
-                  <fieldset id="hostAgentFields" class="settings-fields">
+                  <fieldset id="hostAgentFields" class="settings-fields" disabled>
                     <div id="hostAgentUsers" class="access-stack"></div>
                     <p class="hint">只有勾选的已启用用户可以在单聊里使用 /work；目标项目须已在“项目授权”中启用。</p>
                     <div class="settings-actions"><button id="saveHostAgent" type="submit">保存授权</button></div>
@@ -332,7 +359,7 @@ ZEN_PROJECT_NAME=orders</pre>
             <div class="maintenance-note">
               <svg class="ico" aria-hidden="true"><use href="#i-lock" /></svg>
               <div><strong id="settingsGate" role="status">正在读取运行状态…</strong>
-                <p>测试、保存及个人授权仅在助手完全停止后可用。设置完成后，请在顶部手动恢复运行。</p></div>
+                <p>测试、保存及个人授权仅在助手完全停止后可用。首次成功绑定飞书机器人后，助手会自动启动。若已全局急停，保存设置不会解除急停，请在维护完成后手动点击「恢复运行」。</p></div>
             </div>
             <p id="settingsLoadError" class="notice error" role="alert" hidden></p>
             <button type="button" class="quiet" id="retrySettings" hidden>重新读取设置</button>

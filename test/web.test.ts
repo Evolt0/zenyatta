@@ -1,10 +1,17 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { get } from 'node:http';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createAdminServer } from '../src/web.ts';
-import type { AdminPort, AuditTaskView, LiveEvent, Snapshot } from '../src/contracts.ts';
+import type { AdminPort, LiveEvent, Snapshot, WorkJob } from '../src/contracts.ts';
+import { scheduleAdmin } from '../src/modules/schedules/admin.ts';
+import { workspaceAdmin } from '../src/modules/workspace/admin.ts';
+import { HostAgent } from '../src/integrations/host-agent.ts';
 import { settingsFixture } from './settings-fixture.ts';
 import { inRequest } from '../src/requests.ts';
+
+const output = 'start\n' + 'a'.repeat(12000) + '\nend';
 
 async function fixture(t: TestContext) {
   const runtime = settingsFixture(t);
@@ -16,21 +23,23 @@ async function fixture(t: TestContext) {
   const watchers = new Set<(event: LiveEvent) => void>();
   const audit: string[][] = [];
   const stops: string[][] = [];
-  let task: AuditTaskView = { enabled: false, time: '09:50', chat: '', runSeq: 0, stopSeq: 0, lastRun: 0, lastStatus: '', lastReport: '', heartbeat: 0 };
-  const port: AdminPort = {
+  const control = workspaceAdmin(runtime.store, new HostAgent({ url: '', tokenFile: '' }));
+  const taskActions: string[] = [];
+  const jobControl = (name: string) => ({
+    wake() { taskActions.push(`${name}:wake`); },
+    runNow() { taskActions.push(`${name}:run`); },
+    stop() { taskActions.push(`${name}:stop`); },
+  });
+  const schedules = scheduleAdmin(runtime.store.schedules, runtime.dir, jobControl('audit'), jobControl('report'));
+  const job: WorkJob = { id: 'job-1', owner: 'alice', project: 'orders', agent: 'omp', state: 'running', createdAt: 100, summary: '' };
+  let hostUsers: string[] = [];
+  const chat: AdminPort['chat'] = {
     async snapshot() { return state; },
     setUser(r) { state.users = [...state.users.filter(u => u.id !== r.id), r]; },
     removeUser(id) { state.users = state.users.filter(u => u.id !== id); },
     async setProject(r) { state.projects = [...state.projects.filter(p => p.folder !== r.folder), r]; },
     removeProject(folder) { state.projects = state.projects.filter(p => p.folder !== folder); },
     setGroupPolicy(input) { state.groupPolicy = runtime.store.setGroupPolicy(input); },
-    auditTask() { return { ...task }; },
-    setAuditTask(input) { task = { ...task, ...input }; return { ...task }; },
-    requestAuditRun() { task = { ...task, runSeq: task.runSeq + 1 }; return { ...task }; },
-    stopAuditTask() { task = { ...task, enabled: false, stopSeq: task.stopSeq + 1 }; return { ...task }; },
-    hostAgentUsers() { return []; }, setHostAgentUsers(users) { return users; }, hostAgentEnabled() { return true; },
-    async workJobs() { return []; }, async workLogs(id, offset) { return { id, offset, next:0, total:0, output:'', truncated:false }; },
-    async cancelWork(id) { return { id, owner:'', project:'orders', agent:'omp', state:'canceled', createdAt:0, summary:'' }; },
     history() { return []; },
     stopSession(user, chat) { stops.push([user, chat]); return 1; },
     stop() { state.mode = 'stopping'; }, resume() { state.mode = 'running'; },
@@ -38,10 +47,28 @@ async function fixture(t: TestContext) {
       if (after && after < 8) emit({ user, chat, seq: 7, time: 100, kind: 'gap', text: '记录已过期' });
       watchers.add(emit); return () => { watchers.delete(emit); };
     },
-    audit(action, target) { audit.push([action, target]); },
+  };
+  const workspace: AdminPort['workspace'] = {
+    hostAgentUsers() { return hostUsers; },
+    setHostAgentUsers(users) { hostUsers = users; return hostUsers; },
+    hostAgentEnabled() { return true; },
+    async workJobs() { return [job]; },
+    async workLogs(id, offset, limit) {
+      if (id !== job.id) return control.workLogs(id, offset, limit);
+      const chunk = output.slice(offset, offset + limit);
+      return { id, offset, next: offset + chunk.length, total: output.length, output: chunk, truncated: false };
+    },
+    async cancelWork(id) {
+      if (id !== job.id) return control.cancelWork(id);
+      job.state = 'canceled';
+      return job;
+    },
   };
   const password = 'fixture secret only';
-  const server = createAdminServer(port, password, runtime.settings);
+  const server = createAdminServer({
+    chat, schedules, workspace,
+    audit(action, target) { audit.push([action, target]); },
+  }, password, runtime.settings);
   const listening = Promise.withResolvers<void>();
   server.once('error', listening.reject).listen(0, '127.0.0.1', listening.resolve);
   await listening.promise;
@@ -62,14 +89,14 @@ async function fixture(t: TestContext) {
     const header = res.headers.get('set-cookie'); assert.ok(header); assert.match(header, /HttpOnly/); assert.match(header, /SameSite=Strict/);
     assert.doesNotMatch(header, /fixture/); return header.split(';')[0]!;
   }
-  return { origin, state, api, login, watchers, audit, stops, settings:runtime.settings };
+  return { origin, state, api, login, watchers, audit, stops, taskActions, settings: runtime.settings, reportDir: runtime.dir };
 }
 
 test('dashboard, state and SSE require a local authenticated origin; forged admin actions do not execute', async t => {
   const { api, state, origin, login } = await fixture(t);
   const landing = await api('/'); assert.match(await landing.text(), /管理密码/); assert.doesNotMatch(landing.headers.get('content-security-policy')!, /unsafe-/);
   const events = '/api/events?user=alice&chat=a';
-  for (const path of ['/api/snapshot', '/console.js', '/settings.js', '/access.js', '/api/settings', '/api/settings/authorization', '/api/directory?kind=chats', events]) assert.equal((await api(path)).status, 401);
+  for (const path of ['/api/snapshot', '/api/settings', '/api/settings/authorization', '/api/directory?kind=chats', events]) assert.equal((await api(path)).status, 401);
   assert.equal((await api('/api/stop', 'POST', {})).status, 401);
   assert.equal((await api('/api/login', 'POST', { password: 'wrong' })).status, 401);
   const cookie = await login(); assert.match(await (await api('/', 'GET', undefined, cookie)).text(), /全局急停/);
@@ -84,6 +111,24 @@ test('dashboard, state and SSE require a local authenticated origin; forged admi
   const forged = Promise.withResolvers<number | undefined>();
   get(`${origin}/`, { headers: { Host: 'localhost.example:80' } }, res => { res.resume(); forged.resolve(res.statusCode); }).on('error', forged.reject);
   assert.equal(await forged.promise, 403);
+});
+
+test('dashboard scripts require a local session, are served as scripts and cannot be reused after logout', async t => {
+  const { api, login } = await fixture(t);
+  const cookie = await login();
+  const scripts = ['/access.js', '/schedule.js', '/host-agent.js', '/console.js', '/settings.js'];
+  for (const path of scripts) {
+    assert.equal((await api(path)).status, 401);
+    const res = await api(path, 'GET', undefined, cookie);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type')!, /^application\/javascript/);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.ok((await res.text()).trim());
+  }
+  await api('/api/logout', 'POST', {}, cookie);
+  for (const path of scripts) assert.equal((await api(path, 'GET', undefined, cookie)).status, 401);
+  assert.equal((await api('/login.js')).status, 200);
 });
 
 test('authenticated CRUD, restricted folders, external opt-in and deliberate resume', async t => {
@@ -108,15 +153,51 @@ test('authenticated CRUD, restricted folders, external opt-in and deliberate res
 });
 
 test('host agent user list is authenticated and bounded', async t => {
-  const { api, login } = await fixture(t); const cookie = await login();
+  const { api, login, audit } = await fixture(t); const cookie = await login();
+  assert.equal((await api('/api/host-agent', 'PUT', { users: [] })).status, 401);
   const current = await api('/api/host-agent', 'GET', undefined, cookie);
   assert.equal(current.status, 200); assert.deepEqual(await current.json(), { users: [], enabled: true });
-  assert.equal((await api('/api/host-agent', 'PUT', { users: 'alice' }, cookie)).status, 400);
-  assert.equal((await api('/api/host-agent', 'PUT', { users: ['alice'] }, cookie)).status, 200);
+  for (const users of ['alice', ['alice', 1], Array(513).fill('alice')])
+    assert.equal((await api('/api/host-agent', 'PUT', { users }, cookie)).status, 400);
+  const saved = await api('/api/host-agent', 'PUT', { users: ['alice', 'alice', 'bob'] }, cookie);
+  assert.deepEqual(await saved.json(), { users: ['alice', 'bob'], enabled: true });
+  assert.deepEqual(audit.filter(([action]) => action === 'hostAgent.users'), [['hostAgent.users', 'alice,bob']]);
+});
+
+test('host job output is bounded and paged; cancellation returns the updated job', async t => {
+  const { api, login } = await fixture(t); const cookie = await login();
+  const jobs = '/api/host-agent/jobs', logs = `${jobs}/output`, cancel = `${jobs}/cancel`;
+  const get = (path: string) => api(path, 'GET', undefined, cookie);
+  assert.equal((await api(jobs)).status, 401);
+  assert.equal((await api(`${logs}?id=job-1`)).status, 401);
+  assert.equal((await api(cancel, 'POST', { id: 'job-1' })).status, 401);
+  assert.equal((await api(cancel, 'POST', { id: 'job-1' }, cookie, { Origin: 'https://elsewhere.example' })).status, 403);
+  assert.equal((await api(cancel, 'POST', {}, cookie)).status, 400);
+  assert.equal((await get(logs)).status, 400);
+  for (const range of ['offset=-1', 'offset=1.5', 'offset=9007199254740992', 'limit=0', 'limit=16001', 'limit=abc']) {
+    const rejected = await get(`${logs}?id=job-1&${range}`);
+    assert.equal(rejected.status, 400);
+    assert.equal((await rejected.json()).error, '日志范围无效。');
+  }
+  const unavailable = await get(`${logs}?id=unavailable`);
+  assert.equal(unavailable.status, 409);
+  assert.deepEqual(await unavailable.json(), { requestId: unavailable.headers.get('x-request-id'), error: '宿主代理尚未配置。' });
+  const { jobs: [job] } = await (await get(jobs)).json();
+  assert.equal(job.state, 'running');
+  const first = await (await get(`${logs}?id=${job.id}`)).json();
+  assert.equal(first.next, 12000);
+  const last = await (await get(`${logs}?id=${job.id}&offset=${first.next}&limit=16000`)).json();
+  assert.equal(first.output + last.output, output);
+  assert.equal(last.next, first.total);
+  const cancelled = await api(cancel, 'POST', { id: job.id }, cookie);
+  assert.deepEqual(await cancelled.json(), { ...job, state: 'canceled' });
+  assert.equal((await (await get(jobs)).json()).jobs[0].state, 'canceled');
 });
 
 test('scheduled audit accepts only a valid local time and chat target, and can be stopped', async t => {
-  const { api, login, audit } = await fixture(t); const cookie = await login();
+  const { api, login, audit, taskActions } = await fixture(t); const cookie = await login();
+  assert.equal((await api('/api/audit')).status, 401);
+  assert.equal((await api('/api/audit/run', 'POST', {})).status, 401);
   const command = (method: string, path: string, body: unknown) => api(`/api/${path}`, method, body, cookie);
   assert.equal((await command('GET', 'audit', undefined)).status, 200);
   assert.equal((await command('PUT', 'audit', { enabled: true, time: '25:00', chat: '' })).status, 400);
@@ -126,7 +207,59 @@ test('scheduled audit accepts only a valid local time and chat target, and can b
   const run = await command('POST', 'audit/run', {}); assert.equal(run.status, 200); assert.equal((await run.json()).runSeq, 1);
   const stop = await command('POST', 'audit/stop', {}); assert.equal(stop.status, 200);
   const stopped = await stop.json(); assert.equal(stopped.enabled, false); assert.equal(stopped.stopSeq, 1);
+  assert.deepEqual(taskActions, ['audit:wake', 'audit:run', 'audit:stop']);
   assert.deepEqual(audit.filter(([action]) => action.startsWith('audit.')), [['audit.schedule', JSON.stringify({ enabled: true, time: '09:50', chat: 'oc_test_chat' })], ['audit.run', 'requested'], ['audit.stop', 'requested']]);
+});
+
+test('LiveChat report schedules default to 24 hours, reject invalid inputs and run independently of audit', async t => {
+  const { api, login, audit, taskActions } = await fixture(t); const cookie = await login();
+  const path = '/api/report';
+  const draft = { enabled: true, time: '23:59', chat: 'oc_team', org: 'co_team' };
+  const save = (changes: object) => api(path, 'PUT', { ...draft, ...changes }, cookie);
+  assert.equal((await api(path)).status, 401);
+  assert.equal((await api(path, 'PUT', draft)).status, 401);
+  assert.equal((await api(`${path}/run`, 'POST', {}, cookie, { Origin: 'https://elsewhere.example' })).status, 403);
+  assert.equal((await api(`${path}/stop`, 'GET', undefined, cookie)).status, 404);
+  for (const invalid of [{ time: '24:00' }, { chat: 'ou_user' }, { enabled: 1 }, { org: 'bad org' }, { days: 0 }, { days: 8 }, { days: 1.5 }])
+    assert.equal((await save(invalid)).status, 400);
+  assert.equal((await (await save({ days: 7 })).json()).days, 7);
+  const saved = await (await save({ org: ' co_team ' })).json();
+  assert.equal(saved.days, 1);
+  assert.equal(saved.org, draft.org);
+  assert.deepEqual(await (await api(path, 'GET', undefined, cookie)).json(), saved);
+  const run = await api(`${path}/run`, 'POST', {}, cookie);
+  assert.deepEqual(await run.json(), { ...saved, runSeq: 1 });
+  const stop = await api(`${path}/stop`, 'POST', {}, cookie);
+  assert.deepEqual(await stop.json(), { ...saved, enabled: false, runSeq: 1, stopSeq: 1 });
+  assert.equal((await (await api('/api/audit', 'GET', undefined, cookie)).json()).runSeq, 0);
+  assert.deepEqual(taskActions, ['report:wake', 'report:wake', 'report:run', 'report:stop']);
+  assert.deepEqual(audit.filter(([action]) => action.startsWith('report.')), [
+    ['report.schedule', JSON.stringify({ ...draft, days: 7 })], ['report.schedule', JSON.stringify({ ...draft, days: 1 })],
+    ['report.run', 'requested'], ['report.stop', 'requested'],
+  ]);
+});
+
+test('report download serves only an existing attachment and traces the route without its query', async t => {
+  const { api, login, audit, reportDir } = await fixture(t); const cookie = await login();
+  const org = 'co-team_1', date = '2026-12-11', filename = `${org}-${date}.html`;
+  const html = '<!doctype html><title>会话报告</title>';
+  const path = `/api/report/file?org=${org}&date=${date}`;
+  const logs: string[] = [];
+  t.mock.method(console, 'info', (line: string) => logs.push(line));
+  assert.equal((await api(path)).status, 401);
+  assert.equal((await api('/api/report/file', 'GET', undefined, cookie)).status, 400);
+  const missing = await api(path, 'GET', undefined, cookie);
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).error, '报表文件不存在。');
+  writeFileSync(join(reportDir, filename), html);
+  const file = await api(path, 'GET', undefined, cookie);
+  assert.equal(file.status, 200);
+  assert.equal(file.headers.get('content-disposition'), `attachment; filename="${filename}"`);
+  assert.match(file.headers.get('content-type')!, /^text\/html/);
+  assert.equal(await file.text(), html);
+  assert.deepEqual(audit.filter(([action]) => action === 'report.download'), [['report.download', JSON.stringify({ org, date })]]);
+  assert.ok(logs.map(line => JSON.parse(line)).some(log => log.route === '/api/report/file' && log.status === 200));
+  assert.ok(logs.every(line => !line.includes(org) && !line.includes(date)));
 });
 
 test('streams isolate users and chats, replay gaps and delivery status, and close on logout', async t => {

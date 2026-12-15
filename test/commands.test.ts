@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { HostAgentClient, LiveEvent, WorkJob } from '../src/contracts.ts';
 import { fixture } from './fixture.ts';
+import { workspaceAdmin } from '../src/modules/workspace/admin.ts';
 
 test('help lists commands; resets and the two-hour window clear history without closing the DM', async (t) => {
   const lines: string[][] = [];
@@ -102,7 +103,6 @@ test('project and work commands expose only the current user view and return a r
   f.control.resume();
   f.allow('ou_a');
   f.store.setProject({ folder:'orders', label:'订单', enabled:true, external:false });
-  f.control.setHostAgentUsers(['ou_a']);
   const job: WorkJob = { id:'remote-1', owner:'ou_a', project:'orders', agent:'omp', state:'succeeded', createdAt:1, summary:'' };
   const calls: string[] = [];
   f.cfg.hostAgent = {
@@ -113,6 +113,9 @@ test('project and work commands expose only the current user view and return a r
     async logs(id, offset, limit, owner) { calls.push(`logs:${id}:${offset}:${limit}:${owner}`); return { id, offset, next:offset+4, total:offset+4, output:'日志内容', truncated:false }; },
     async cancel(id, owner) { calls.push(`cancel:${id}:${owner}`); return { ...job, state:'canceled' }; },
   } satisfies HostAgentClient;
+  const admin = workspaceAdmin(f.store, f.cfg.hostAgent);
+  assert.throws(() => admin.setHostAgentUsers(['ou_disabled']), /已启用的单聊用户/);
+  admin.setHostAgentUsers(['ou_a']);
   assert.match(await f.send('ou_a','/projects'), /orders.*可问答/);
   assert.match(await f.send('ou_a','/work list'), /remote-1.*已完成/);
   assert.match(await f.send('ou_a','/work status remote-1'), /已完成/);
@@ -127,7 +130,7 @@ test('project and work commands expose only the current user view and return a r
   assert.ok(calls.includes('get:remote-1:ou_a'));
   assert.ok(calls.includes('logs:remote-1:4:8000:ou_a'));
   assert.match(await f.send('ou_a','/brief 08:30'), /已订阅每天 08:30/);
-  assert.equal(f.store.briefing('ou_a')?.time, '08:30');
+  assert.equal(f.store.office.briefing('ou_a')?.time, '08:30');
 });
 
 test('task query and writes require explicit confirmation and report unknown outcomes once', async (t) => {

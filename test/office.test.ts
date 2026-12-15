@@ -67,18 +67,18 @@ test('expires by time and never retries in-flight writes after restart', async (
   const p = join(f.dir, 'recovery.sqlite');
   const db = new Store(p, 'T');
   const spec = { title: 'task', due: '', source: '' };
-  const id = db.draft('ou_a', 'c', spec);
-  db.offered(id);
+  const id = db.office.draft('ou_a', 'c', spec);
+  db.office.offered(id);
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 600001 });
-  assert.equal(db.claim('ou_a', 'c', id), false);
-  const id2 = db.draft('ou_a', 'c', spec);
-  db.offered(id2);
-  assert.equal(db.claim('ou_a', 'c', id2), true);
+  assert.equal(db.office.claim('ou_a', 'c', id), false);
+  const id2 = db.office.draft('ou_a', 'c', spec);
+  db.office.offered(id2);
+  assert.equal(db.office.claim('ou_a', 'c', id2), true);
   db.close();
   const next = new Store(p, 'T');
   try {
-    assert.equal(next.getDraft('ou_a', 'c', id2)?.state, 'unknown');
-    assert.equal(next.claim('ou_a', 'c', id2), false);
+    assert.equal(next.office.getDraft('ou_a', 'c', id2)?.state, 'unknown');
+    assert.equal(next.office.claim('ou_a', 'c', id2), false);
   } finally {
     next.close();
   }

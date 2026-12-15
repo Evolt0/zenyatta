@@ -12,14 +12,14 @@ test('scheduled audit settings persist and stop disables the next run', (t) => {
   const path = join(dir, 'state.sqlite');
   const first = new Store(path, 'tenant');
   try {
-    assert.deepEqual(first.auditTask(), {
+    assert.deepEqual(first.schedules.auditTask(), {
       enabled: false, time: '09:50', chat: '', runSeq: 0, stopSeq: 0, lastRun: 0, lastStatus: '', lastReport: '', heartbeat: 0,
     });
-    first.setAuditTask({ enabled: true, time: '18:05', chat: 'oc_ops' });
-    assert.deepEqual(first.requestAuditRun(), {
+    first.schedules.setAuditTask({ enabled: true, time: '18:05', chat: 'oc_ops' });
+    assert.deepEqual(first.schedules.requestAuditRun(), {
       enabled: true, time: '18:05', chat: 'oc_ops', runSeq: 1, stopSeq: 0, lastRun: 0, lastStatus: '', lastReport: '', heartbeat: 0,
     });
-    const stopped = first.stopAuditTask();
+    const stopped = first.schedules.stopAuditTask();
     assert.equal(stopped.enabled, false);
     assert.equal(stopped.stopSeq, 1);
   } finally {
@@ -27,7 +27,7 @@ test('scheduled audit settings persist and stop disables the next run', (t) => {
   }
   const reopened = new Store(path, 'tenant');
   try {
-    const saved = reopened.auditTask();
+    const saved = reopened.schedules.auditTask();
     assert.equal(saved.time, '18:05');
     assert.equal(saved.chat, 'oc_ops');
     assert.equal(saved.runSeq, 1);
@@ -38,6 +38,19 @@ test('scheduled audit settings persist and stop disables the next run', (t) => {
   }
 });
 
+test('schedule and office changes roll back together on the shared connection', t => {
+  const store = new Store(':memory:', 'tenant');
+  t.after(() => store.close());
+  store.setUser({ id: 'ou_member', label: '成员', enabled: true });
+  assert.throws(() => store.transaction(() => {
+    store.schedules.setAuditTask({ enabled: true, time: '12:00', chat: 'oc_team' });
+    store.office.setBriefing('ou_member', 'oc_dm', '08:30', true);
+    throw new Error('cancel both');
+  }), /cancel both/);
+  assert.equal(store.schedules.auditTask().enabled, false);
+  assert.equal(store.office.briefing('ou_member'), undefined);
+});
+
 
 test('host agent users persist and are removed with their user', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'zen-host-agent-'));
@@ -46,10 +59,10 @@ test('host agent users persist and are removed with their user', (t) => {
   const store = new Store(path, 'tenant');
   try {
     store.setUser({ id: 'ou_alice', label: '甲', enabled: true });
-    assert.deepEqual(store.setHostAgentUsers(['ou_alice']), ['ou_alice']);
-    assert.deepEqual(store.hostAgentUsers(), ['ou_alice']);
+    assert.deepEqual(store.workspace.setHostAgentUsers(['ou_alice']), ['ou_alice']);
+    assert.deepEqual(store.workspace.hostAgentUsers(), ['ou_alice']);
     store.removeUser('ou_alice');
-    assert.deepEqual(store.hostAgentUsers(), []);
+    assert.deepEqual(store.workspace.hostAgentUsers(), []);
   } finally { store.close(); }
 });
 
@@ -65,7 +78,7 @@ test('upgrades an audit task table created before the heartbeat column', (t) => 
   old.close();
   const store = new Store(path, 'tenant');
   try {
-    const task = store.auditTask();
+    const task = store.schedules.auditTask();
     assert.equal(task.enabled, true);
     assert.equal(task.time, '08:00');
     assert.equal(task.chat, 'oc_old');

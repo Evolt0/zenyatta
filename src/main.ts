@@ -15,9 +15,15 @@ import type { RepoTarget } from './developer-contracts.ts';
 import { Settings } from './settings.ts';
 import { makeModelSettings } from './model-settings.ts';
 import { makeFeishuSettings } from './feishu-settings.ts';
-import { AuditRunner } from './audit-runner.ts';
-import { BriefingRunner } from './briefing.ts';
-import { HostAgent } from './host-agent.ts';
+import { AuditRunner } from './modules/audit/runner.ts';
+import { ObservabilityClient } from './integrations/observability.ts';
+import { BriefingRunner } from './modules/briefing/runner.ts';
+import { scheduleAdmin } from './modules/schedules/admin.ts';
+import { workspaceAdmin } from './modules/workspace/admin.ts';
+import { HostAgent } from './integrations/host-agent.ts';
+import { HoloClient } from './integrations/hologres.ts';
+import { ReportRunner } from './modules/reports/runner.ts';
+import { loadReportQueries } from './modules/reports/livechat/queries.ts';
 
 process.umask(0o077);
 const env = process.env,
@@ -84,14 +90,12 @@ const feishu = makeFeishu(opts);
 const store = new Store(join(data, 'control.sqlite'), tenant);
 const installed = await bots.view([]);
 if (installed.bound && tenant) store.pinBot(tenant, installed.appId);
-const audit = new AuditRunner(store, {
+const observability = new ObservabilityClient({
   url: (env.ZEN_GRAFANA_URL || '').replace(/\/+$/, ''),
   tokenFile: env.ZEN_GRAFANA_TOKEN_FILE || '/run/secrets/grafana_token',
   lokiUid: env.ZEN_LOKI_PROD_UID || '',
   services: (env.ZEN_AUDIT_SERVICES || '')
     .split(',').map((value) => value.trim()).filter(Boolean),
-  zone,
-  reportDir: join(data, 'audit'),
   sentry: {
     url: (env.ZEN_SENTRY_URL || '').replace(/\/+$/, ''),
     org: env.ZEN_SENTRY_ORG || '',
@@ -103,8 +107,19 @@ const hostAgent = new HostAgent({
   url: env.ZEN_HOST_AGENT_URL || '',
   tokenFile: env.ZEN_HOST_AGENT_TOKEN_FILE || '/run/secrets/host_agent_token',
 });
+const holo = new HoloClient({
+  host: env.ZEN_HOLO_HOST || '',
+  port: Number(env.ZEN_HOLO_PORT || 80),
+  database: env.ZEN_HOLO_DATABASE || '',
+  userFile: env.ZEN_HOLO_USER_FILE || '/run/secrets/holo_user',
+  passwordFile: env.ZEN_HOLO_PASSWORD_FILE || '/run/secrets/holo_password',
+});
+const audit = new AuditRunner(store.schedules, { zone, reportDir: join(data, 'audit'), observability });
+const reportDir = join(data, 'reports');
+const reportQueries = loadReportQueries(env.ZEN_REPORT_QUERIES_FILE || '/run/secrets/report_queries');
+const report = new ReportRunner(store.schedules, { zone, reportDir, holo, ...(reportQueries ? { queries: reportQueries } : {}) });
 const setup: ControlSetup = {
-  tenant,
+  tenant: installed.bound ? tenant : '',
   zone,
   model: models.current,
   feishu,
@@ -115,8 +130,9 @@ const setup: ControlSetup = {
   store,
   feed: new LiveFeed((e) => store.appendHistory(e.user, e.chat, e.kind, e.text)),
   projectRoot: resolve(env.ZEN_PROJECTS || '.runtime/projects'),
-  audit,
+  observability,
   hostAgent,
+  ...(holo.enabled ? { holo } : {}),
   mentionChats: new Set(
     (env.ZEN_MENTION_CHATS || '')
       .split(',')
@@ -125,19 +141,32 @@ const setup: ControlSetup = {
   ),
 };
 const control = new Control(setup);
-const briefing = new BriefingRunner({ store, feishu, zone, allowed: () => control.acceptsWork() });
+const briefing = new BriefingRunner({ store, get feishu() { return setup.feishu; }, zone, allowed: () => control.acceptsWork() });
 setup.briefing = briefing;
-briefing.start();
-audit.start();
-const http = createAdminServer(control, password, new Settings(control, setup, models, bots));
-http.listen(port, bind, () => console.info(`Zenyatta 管理台已启动，助手默认停用。管理端口 ${port}。`));
+const http = createAdminServer({
+  chat: control,
+  schedules: scheduleAdmin(store.schedules, reportDir, audit, report),
+  workspace: workspaceAdmin(store, hostAgent),
+  audit: (action, target) => store.audit(action, target),
+}, password, new Settings(control, setup, models, bots));
+http.listen(port, bind, () => {
+  control.startIfEnabled();
+  briefing.start();
+  audit.start();
+  report.start();
+  const chat = control.acceptsWork() ? '聊天回复已开启' : setup.tenant ? '聊天回复已急停' : '等待绑定飞书机器人';
+  console.info(`Zenyatta 管理台已启动，${chat}。管理端口 ${port}。`);
+});
 let shuttingDown = false;
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   http.close();
   http.closeAllConnections();
-  await control.close();
+  // Keep the shared connection open until every task has finished recording its result.
+  await Promise.all([control.close(), briefing.close(), audit.close(), report.close()]);
+  store.close();
+  await holo.close();
 }
 process.once('SIGTERM', shutdown);
 process.once('SIGINT', shutdown);

@@ -32,6 +32,10 @@ services:
       ZEN_SENTRY_TOKEN_FILE: /run/secrets/sentry_token
       ZEN_HOST_AGENT_URL: ${ZEN_HOST_AGENT_URL:-http://host.docker.internal:8791}
       ZEN_HOST_AGENT_TOKEN_FILE: /run/secrets/host_agent_token
+      ZEN_HOLO_HOST: ${ZEN_HOLO_HOST:-}
+      ZEN_HOLO_PORT: ${ZEN_HOLO_PORT:-80}
+      ZEN_HOLO_DATABASE: ${ZEN_HOLO_DATABASE:-}
+      ZEN_REPORT_QUERIES_FILE: ${ZEN_REPORT_QUERIES_FILE:-/run/secrets/report_queries}
     volumes:
       - state:/data
       - credentials:/credentials

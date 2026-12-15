@@ -3,9 +3,14 @@ import { join, resolve } from 'node:path';
 import { cliJSON } from './feishu.ts';
 import { makeFeishuSettings } from './feishu-settings.ts';
 
-// Sends an already-produced inspection report through the configured Feishu bot.
+// Sends an already-produced report through the configured Feishu bot.
+// Markdown mode: report body as a post. HTML mode (--summary): summary post + HTML file attachment.
 // It never reads chat, project, or credential content beyond the report file.
-const [chat = process.env.ZEN_AUDIT_CHAT_ID || '', file = '', key = ''] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const summaryAt = argv.indexOf('--summary');
+const summary = summaryAt >= 0 ? argv[summaryAt + 1] ?? '' : '';
+const positional = summaryAt >= 0 ? argv.slice(0, summaryAt) : argv;
+const [chat = process.env.ZEN_AUDIT_CHAT_ID || '', file = '', key = ''] = positional;
 if (!/^oc_[A-Za-z0-9_-]{1,100}$/.test(chat)) {
   process.stderr.write('用法：node src/report-send.ts <oc_chat_id> <report.md>\n');
   process.exitCode = 2;
@@ -18,10 +23,16 @@ if (!/^oc_[A-Za-z0-9_-]{1,100}$/.test(chat)) {
 } else {
   try {
     const path = resolve(file);
-    const text = readFileSync(path, 'utf8');
+    const isHtml = path.endsWith('.html');
+    if (isHtml && !summary.trim()) throw new Error('HTML 报告需要摘要。');
+    const text = isHtml ? summary : readFileSync(path, 'utf8');
     if (!text.trim()) throw new Error('报告为空。');
     const limit = 18_000;
     const body = text.length <= limit ? text : text.slice(0, limit) + '\n\n[报告过长，已截断]';
+    if (isHtml) {
+      const size = readFileSync(path).length;
+      if (size > 20 * 1024 * 1024) throw new Error('报告文件过大。');
+    }
     const zone = process.env.ZEN_ZONE || 'Asia/Shanghai';
     const cfg = makeFeishuSettings({
       credentials: process.env.ZEN_CREDENTIALS || '/credentials',
@@ -34,7 +45,7 @@ if (!/^oc_[A-Za-z0-9_-]{1,100}$/.test(chat)) {
       .format(new Date()).replaceAll('/', '-');
     const args = [
       'im', '+messages-send', '--chat-id', chat, '--markdown', '-', '--as', 'bot',
-      '--idempotency-key', `audit-${day}${key ? `-${key}` : ''}`,
+      '--idempotency-key', `${isHtml ? 'report' : 'audit'}-${day}${key ? `-${key}` : ''}`,
     ];
     if (process.env.ZEN_REPORT_DRY_RUN === '1') args.push('--dry-run');
     const response = await cliJSON(cfg, join(cfg.credentials, 'bot'), args, AbortSignal.timeout(30_000), { stdin: body });
@@ -44,6 +55,17 @@ if (!/^oc_[A-Za-z0-9_-]{1,100}$/.test(chat)) {
       throw new Error('飞书未确认送达。');
     }
     process.stdout.write(process.env.ZEN_REPORT_DRY_RUN === '1' ? '巡检报告 dry-run 校验通过；未实际发送。\n' : `巡检报告已发送：${String(data.message_id)}\n`);
+    if (isHtml && process.env.ZEN_REPORT_DRY_RUN !== '1') {
+      // File flag rejects absolute paths; run from the report directory with a bare filename.
+      const dir = path.slice(0, path.lastIndexOf('/'));
+      const name = path.slice(path.lastIndexOf('/') + 1);
+      const fileArgs = ['im', '+messages-send', '--chat-id', chat, '--file', name, '--as', 'bot', '--idempotency-key', `report-file-${day}${key ? `-${key}` : ''}`];
+      const fileResponse = await cliJSON(cfg, join(cfg.credentials, 'bot'), fileArgs, AbortSignal.timeout(60_000), { cwd: dir });
+      const fileRow = fileResponse && typeof fileResponse === 'object' ? (fileResponse as Record<string, unknown>) : {};
+      const fileData = fileRow.data && typeof fileRow.data === 'object' ? (fileRow.data as Record<string, unknown>) : {};
+      if (fileRow.ok !== true || fileRow.identity !== 'bot' || typeof fileData.message_id !== 'string') throw new Error('飞书未确认报告文件送达。');
+      process.stdout.write(`报告文件已发送：${String(fileData.message_id)}\n`);
+    }
   } catch (error) {
     process.stderr.write(`巡检报告发送失败：${error instanceof Error && /^[\u3400-\u9fff]/.test(error.message) ? error.message : '请检查飞书绑定、群成员身份和报告文件。'}\n`);
     process.exitCode = 1;

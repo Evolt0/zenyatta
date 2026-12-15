@@ -128,6 +128,23 @@ test('chatName reads the bot-visible group title, sanitizing control characters 
   await assert.rejects(f.cli.chatName!('../wrong', signal));
 });
 
+test('long replies are split into sequential cards instead of being rejected', async t => {
+  const f = await fixture(t);
+  const long = ('第一行结论\n' + '补充说明文字\n'.repeat(3000)); // ~21000 chars > CHUNK 18000
+  await f.cli.reply(message, long, signal);
+  const calls = (await f.calls()).filter(c => c.a[0] === 'im' && c.a[1] === '+messages-reply');
+  assert.equal(calls.length, 2);
+  const first = JSON.parse(calls[0]!.a[7]!);
+  const second = JSON.parse(calls[1]!.a[7]!);
+  assert.ok(first.body.elements[0].content.length <= 18_000);
+  assert.match(second.body.elements[0].content, /^（续 2）/);
+  // second card replies to the first card's message id, keeping the thread ordered
+  assert.equal(calls[1]!.a[3], 'om_reply');
+  const joined = first.body.elements[0].content + second.body.elements[0].content.replace(/^（续 2）\n/, '');
+  assert.equal(joined, long);
+  await assert.rejects(f.cli.reply(message, 'x'.repeat(200_001), signal));
+});
+
 test('never substitutes a user, borrows bot auth, or executes across tenants',async t=>{
   const f=await fixture(t);
   for(const mode of ['wrong-user','wrong-tenant']){

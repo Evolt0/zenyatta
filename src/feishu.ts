@@ -141,7 +141,7 @@ function exitFailure(exit: number | null, envelope?: unknown) {
   return new FeishuCLIError(kind, code);
 }
 
-type CLIOptions = { stdin?: string | Buffer | 'operator-fd'; timeout?: number };
+type CLIOptions = { stdin?: string | Buffer | 'operator-fd'; timeout?: number; cwd?: string };
 const stopped = (signal: AbortSignal) => new FeishuCLIError(
   signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError' ? 'timeout' : 'cancelled');
 
@@ -150,7 +150,7 @@ const stopped = (signal: AbortSignal) => new FeishuCLIError(
 async function executeCLI(cfg: FeishuConfig, home: string, args: string[], signal: AbortSignal, opts: CLIOptions) {
   if (signal.aborted) throw stopped(signal);
   const fromOperator = opts.stdin === 'operator-fd';
-  const child = spawn(cfg.bin, args, { env: cliEnv(home, cfg.zone), cwd: home,
+  const child = spawn(cfg.bin, args, { env: cliEnv(home, cfg.zone), cwd: opts.cwd ?? home,
     stdio: [fromOperator ? 0 : 'pipe', 'pipe', 'pipe'] });
   const chunks: Buffer[] = [], diagnostics: Buffer[] = [];
   let size = 0, diagnosticSize = 0, failure: FeishuCLIError | undefined, inputFailed = false;
@@ -449,6 +449,27 @@ function taskWriteReceipt(data: unknown, guid: string): FeishuTaskWriteReceipt {
   if (row.guid !== guid) throw unavailable();
   return {guid,confirmed:record(row.confirmed),...(typeof row.already_completed === 'boolean' && {alreadyCompleted:row.already_completed})};
 }
+// Feishu rejects oversized message bodies; split long answers into sequential cards.
+const CHUNK = 18_000;
+const MAX_BODY = 200_000;
+function chunkBody(body: string): string[] {
+  if (body.length <= CHUNK) return [body];
+  const chunks: string[] = [];
+  let rest = body;
+  while (rest.length > CHUNK) {
+    let cut = rest.lastIndexOf('\n', CHUNK);
+    if (cut < CHUNK / 2) cut = CHUNK;
+    chunks.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest) chunks.push(rest);
+  return chunks.map((chunk, i) => (i ? `（续 ${i + 1}）\n` : '') + chunk);
+}
+const card = (content: string) => ({
+  schema: '2.0',
+  header: { title: { tag: 'plain_text', content: 'Zenyatta' }, template: 'blue' },
+  body: { elements: [{ tag: 'markdown', content }] },
+});
 export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: string[], signal: AbortSignal): Promise<unknown> } {
   if (!isAbsolute(cfg.credentials) || !isAbsolute(cfg.bin)) throw invalid();
   const botHome = join(cfg.credentials,'bot');
@@ -470,14 +491,14 @@ export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: stri
       return typeof name === 'string' && name.trim() && !/[\p{Cc}\p{Cf}]/u.test(name) ? name.trim().slice(0, 100) : undefined;
     },
     async reply(m, body, signal) {
-      if (m.tenant !== cfg.tenant || (!m.direct && (!m.mentioned || m.fixAction)) || !m.human || !matches(m.id, MSG) || !matches(m.chat,CHAT) || !text(body,24_000)) throw invalid();
-      const card = {
-        schema: '2.0',
-        header: { title: { tag: 'plain_text', content: 'Zenyatta' }, template: 'blue' },
-        body: { elements: [{ tag: 'markdown', content: body }] },
-      };
-      const data = record(payload(await cliJSON(cfg, botHome, ['im','+messages-reply','--message-id',m.id,'--msg-type','interactive','--content',JSON.stringify(card),'--as','bot'], signal), 'bot'));
-      if (!matches(data.message_id, MSG) || data.chat_id !== m.chat) throw unavailable();
+      if (m.tenant !== cfg.tenant || (!m.direct && (!m.mentioned || m.fixAction)) || !m.human || !matches(m.id, MSG) || !matches(m.chat,CHAT) || !body.trim() || body.length > MAX_BODY) throw invalid();
+      const chunks = chunkBody(body);
+      let anchor = m.id;
+      for (const chunk of chunks) {
+        const data = record(payload(await cliJSON(cfg, botHome, ['im','+messages-reply','--message-id',anchor,'--msg-type','interactive','--content',JSON.stringify(card(chunk)),'--as','bot'], signal), 'bot'));
+        if (!matches(data.message_id, MSG) || data.chat_id !== m.chat) throw unavailable();
+        anchor = data.message_id as string;
+      }
     },
     async pending(m, signal) {
       if (m.tenant !== cfg.tenant || !m.direct || !m.human || !matches(m.id, MSG) || !matches(m.chat, CHAT)) throw invalid();
@@ -491,13 +512,15 @@ export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: stri
       return data.message_id as string;
     },
     async patch(messageId, body, signal) {
-      if (!matches(messageId, MSG) || !text(body, 24_000)) throw invalid();
-      const card = {
-        schema: '2.0',
-        header: { title: { tag: 'plain_text', content: 'Zenyatta' }, template: 'blue' },
-        body: { elements: [{ tag: 'markdown', content: body }] },
-      };
-      await cliJSON(cfg, botHome, ['im','messages','patch','--message-id',messageId,'--data',JSON.stringify({ content: JSON.stringify(card) }),'--as','bot'], signal);
+      if (!matches(messageId, MSG) || !body.trim() || body.length > MAX_BODY) throw invalid();
+      const chunks = chunkBody(body);
+      await cliJSON(cfg, botHome, ['im','messages','patch','--message-id',messageId,'--data',JSON.stringify({ content: JSON.stringify(card(chunks[0]!)) }),'--as','bot'], signal);
+      let anchor = messageId;
+      for (const chunk of chunks.slice(1)) {
+        const data = record(payload(await cliJSON(cfg, botHome, ['im','+messages-reply','--message-id',anchor,'--msg-type','interactive','--content',JSON.stringify(card(chunk)),'--as','bot'], signal), 'bot'));
+        if (!matches(data.message_id, MSG)) throw unavailable();
+        anchor = data.message_id as string;
+      }
     },
     async agenda(user, start, end, signal) {
       const span = dateValue(end) - dateValue(start);
@@ -554,13 +577,18 @@ export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: stri
       return taskWriteReceipt(data,guid);
     },
     async sendPrivateMessage(user, chat, body, key, signal) {
-      if (!matches(user,OPEN) || !matches(chat,CHAT) || !text(body,24_000) || !matches(key,/^[A-Za-z0-9_-]{1,50}$/)) throw invalid();
+      if (!matches(user,OPEN) || !matches(chat,CHAT) || !body.trim() || body.length > MAX_BODY || !matches(key,/^[A-Za-z0-9_-]{1,50}$/)) throw invalid();
       const detail = record(payload(await cliJSON(cfg,botHome,['api','GET',`/open-apis/im/v1/chats/${chat}`,'--as','bot'],signal),'bot'));
       if (detail.chat_mode !== 'p2p' || detail.p2p_target_id !== user) throw invalid();
-      const data = record(payload(await cliJSON(cfg,botHome,['im','+messages-send','--chat-id',chat,'--markdown','-',
-        '--idempotency-key',key,'--as','bot'],signal,{stdin:body}),'bot'));
-      if (!matches(data.message_id,MSG) || data.chat_id !== chat) throw unavailable();
-      return data.message_id;
+      const chunks = chunkBody(body);
+      let first = '';
+      for (const [index, chunk] of chunks.entries()) {
+        const data = record(payload(await cliJSON(cfg,botHome,['im','+messages-send','--chat-id',chat,'--markdown','-',
+          '--idempotency-key',chunks.length > 1 ? `${key}-${index}` : key,'--as','bot'],signal,{stdin:chunk}),'bot'));
+        if (!matches(data.message_id,MSG) || data.chat_id !== chat) throw unavailable();
+        if (!index) first = data.message_id as string;
+      }
+      return first;
     },
     async react(messageId, emoji, signal) {
       if (!matches(messageId, MSG) || (emoji !== 'Get' && emoji !== 'DONE')) throw invalid();

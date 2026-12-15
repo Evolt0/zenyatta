@@ -1,10 +1,13 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { AdminPort, AuditTaskView, LiveEvent, ProjectRule } from './contracts.ts';
+import type { AdminPort, LiveEvent, ProjectRule } from './contracts.ts';
 import { SettingsError, type ConsoleSettings, type Capability, type ModelDraft } from './settings-contracts.ts';
 import { elapsed, newRequest } from './requests.ts';
 import type { DirectoryQuery } from './access-contracts.ts';
+import { flag, json, Problem, reject, text } from './server/http.ts';
+import { scheduleRoutes } from './server/schedule.ts';
+import { hostAgentRoutes } from './server/host-agent.ts';
 
 const lifetime = 8 * 60 * 60 * 1000;
 const cookieName = 'zenyatta_admin';
@@ -14,27 +17,18 @@ const securityHeaders = new Map([
   ['Referrer-Policy', 'no-referrer'], ['Cross-Origin-Resource-Policy', 'same-origin'],
   ['Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"],
 ]);
-const routes = {
-  '/': true, '/console.css': true, '/login.js': true, '/console.js': true, '/settings.js': true, '/access.js': true,
-  '/api/directory': true, '/api/settings': true, '/api/settings/authorization': true, '/api/snapshot': true,
-  '/api/events': true, '/api/history': true, '/api/login': true, '/api/logout': true, '/api/stop': true, '/api/resume': true,
-  '/api/users': true, '/api/group-policy': true, '/api/projects': true, '/api/audit': true, '/api/host-agent': true,
-  '/api/audit/run': true, '/api/audit/stop': true, '/api/settings/model': true,
-  '/api/settings/model/test': true, '/api/settings/feishu': true, '/api/settings/feishu/test': true,
-  '/api/settings/authorization/verify': true, '/api/settings/authorization/revoke': true,
-  '/api/host-agent/jobs': true, '/api/host-agent/jobs/output': true, '/api/host-agent/jobs/cancel': true,
-} as const;
+const privateScripts = ['/console.js', '/settings.js', '/access.js', '/schedule.js', '/host-agent.js'];
+const taskRoutes = { ...scheduleRoutes, ...hostAgentRoutes };
+const routes = new Set([
+  '/', '/console.css', '/login.js', ...privateScripts, ...Object.keys(taskRoutes),
+  '/api/directory', '/api/settings', '/api/settings/authorization', '/api/snapshot',
+  '/api/events', '/api/history', '/api/login', '/api/logout', '/api/stop', '/api/stop-session', '/api/resume',
+  '/api/users', '/api/group-policy', '/api/projects', '/api/settings/model',
+  '/api/settings/model/test', '/api/settings/feishu', '/api/settings/feishu/test',
+  '/api/settings/authorization/verify', '/api/settings/authorization/revoke',
+]);
 interface DirectoryTrace { kind?: DirectoryQuery['kind'] | 'unknown'; count?: number; more?: boolean }
 const hash = (value: string) => createHash('sha256').update(value).digest();
-class Problem extends Error {
-  status: number;
-  constructor(status: number, message: string) { super(message); this.status = status; }
-}
-function reject(status: number, message: string): never { throw new Problem(status, message); }
-function json(res: ServerResponse, status: number, data: unknown) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(data));
-}
 function localOrigin(req: IncomingMessage) {
   const host = req.headers.host;
   if (!host || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host)) reject(403, '仅允许通过本机回环地址访问。');
@@ -64,26 +58,9 @@ async function jsonBody(req: IncomingMessage, res: ServerResponse): Promise<Reco
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) reject(400, '请求内容必须是对象。');
   return parsed as Record<string, unknown>;
 }
-function text(value: unknown, max = 256): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > max || /[\x00-\x1f\x7f]/u.test(value)) reject(400, '标识或名称无效。');
-  return value;
-}
-function flag(value: unknown): boolean {
-  if (typeof value !== 'boolean') reject(400, '缺少有效的开关值。');
-  return value;
-}
 function optionalSecret(value: unknown) {
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value)) reject(400, '密钥格式无效。');
-  return value;
-}
-function auditTime(value: unknown): string {
-  if (typeof value !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) reject(400, '请选择有效的执行时间。');
-  return value;
-}
-function auditChat(value: unknown): string {
-  if (value === '') return '';
-  if (typeof value !== 'string' || !/^oc_[A-Za-z0-9_-]{1,100}$/.test(value)) reject(400, '接收会话 ID 无效。');
   return value;
 }
 function modelDraft(body: Record<string, unknown>): ModelDraft {
@@ -95,7 +72,8 @@ interface Session {
   streams: Map<ServerResponse, { user?: string; close(): void }>;
 }
 
-export function createAdminServer(admin: AdminPort, password: string, settings: ConsoleSettings): Server {
+export function createAdminServer(ports: AdminPort, password: string, settings: ConsoleSettings): Server {
+  const admin = ports.chat;
   if (!password.trim()) throw new Error('未设置管理密码。');
   const expected = hash(password);
   const sessions = new Map<string, Session>();
@@ -105,9 +83,7 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
   const dashboard = asset('index.html');
   const style = asset('console.css');
   const loginScript = asset('login.js');
-  const script = asset('console.js');
-  const settingsScript = asset('settings.js');
-  const accessScript = asset('access.js');
+  const scripts = new Map(privateScripts.map(path => [path, asset(path.slice(1))]));
   function revoke(key: string) {
     const session = sessions.get(key);
     if (!session) return;
@@ -123,7 +99,7 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
   }
   function watch(session: Session, res: ServerResponse, user: string, chat: string, after: number) {
     if (session.streams.size >= 12) reject(429, '打开的实时窗口过多，请先关闭其他窗口。');
-    admin.audit('watch', JSON.stringify([user, chat]));
+    ports.audit('watch', JSON.stringify([user, chat]));
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'X-Accel-Buffering': 'no' });
     res.write('retry: 2500\n: connected\n\n');
     let closed = false;
@@ -157,6 +133,7 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
     if (!url || !req.url?.startsWith('/') || req.url.startsWith('//')) reject(400, '无效的请求地址。');
     if (url.origin !== 'http://localhost' || req.url.startsWith('/\\')) reject(403, '来源不匹配。');
     const path = url.pathname;
+    const taskRoute = taskRoutes[path];
     const key = (req.headers.cookie ?? '').split(';').map(v => v.trim()).find(v => v.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1) ?? '';
     function authenticated() {
       const session = sessions.get(key);
@@ -170,9 +147,9 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
       if (path === '/console.css') return file(style, 'text/css');
       if (path === '/login.js') return file(loginScript, 'application/javascript');
       const session = requireSession();
-      if (path === '/console.js') return file(script, 'application/javascript');
-      if (path === '/settings.js') return file(settingsScript, 'application/javascript');
-      if (path === '/access.js') return file(accessScript, 'application/javascript');
+      const script = scripts.get(path);
+      if (script) return file(script, 'application/javascript');
+      if (taskRoute?.GET) return taskRoute.GET(ports, res, url.searchParams);
       if (path === '/api/directory') {
         const kind = directory.kind;
         if (!kind || kind === 'unknown') reject(400, '未知的飞书目录类型。');
@@ -189,7 +166,7 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
           requireSession();
           if (!res.destroyed) {
             directory.count = page.items.length; directory.more = page.next !== null;
-            admin.audit('directory.read', kind); return json(res, 200, page);
+            ports.audit('directory.read', kind); return json(res, 200, page);
           }
         } catch (error) {
           if (closed.signal.aborted) return;
@@ -199,40 +176,24 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
         } finally { res.off('close', cancel); signal.removeEventListener('abort', interrupt); }
         return;
       }
-      if (path === '/api/audit') return json(res, 200, admin.auditTask());
-      if (path === '/api/host-agent') return json(res, 200, { users: admin.hostAgentUsers(), enabled: admin.hostAgentEnabled() });
-      if (path === '/api/audit') return json(res, 200, admin.auditTask());
-      if (path === '/api/host-agent/jobs') return json(res, 200, { jobs: await admin.workJobs() });
-      if (path === '/api/host-agent/jobs/output') {
-        const id = text(url.searchParams.get('id'));
-        const offset = Number(url.searchParams.get('offset') ?? 0), limit = Number(url.searchParams.get('limit') ?? 12000);
-        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 16000) reject(400, '日志范围无效。');
-        return json(res, 200, await admin.workLogs(id, offset, limit));
-      }
       if (path === '/api/settings') { const value = await settings.view(); requireSession(); return json(res, 200, value); }
       if (path === '/api/settings/authorization') return json(res, 200, { job: settings.authorization(key) });
       if (path === '/api/snapshot') { const state = await admin.snapshot(); requireSession(); return json(res, 200, state); }
-      if (path === '/api/history') {
+      if (path === '/api/history' || path === '/api/events') {
         const user = url.searchParams.get('user') ?? '', chat = text(url.searchParams.get('chat'));
-        const before = url.searchParams.get('before') ?? '0';
-        if (!/^\d+$/.test(before) || !Number.isSafeInteger(Number(before))) reject(400, '无效的历史游标。');
+        const history = path === '/api/history';
+        const cursor = history ? url.searchParams.get('before') ?? '0' : req.headers['last-event-id'] ?? url.searchParams.get('after') ?? '0';
+        if (typeof cursor !== 'string' || !/^\d+$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))
+          reject(400, history ? '无效的历史游标。' : '无效的会话游标。');
         const state = await admin.snapshot();
         requireSession();
         if (user === ''
           ? !state.groupSessions.some(g => g.chat === chat)
           : !state.users.some(u => u.id === user && u.enabled) || !state.sessions.some(s => s.user === user && s.chat === chat)) reject(404, '该会话不可查看。');
-        admin.audit('history', JSON.stringify([user, chat]));
-        return json(res, 200, { events: admin.history(user, chat, Number(before), 200) });
-      }
-      if (path === '/api/events') {
-        const user = url.searchParams.get('user') ?? '', chat = text(url.searchParams.get('chat'));
-        const cursor = req.headers['last-event-id'] ?? url.searchParams.get('after') ?? '0';
-        if (typeof cursor !== 'string' || !/^\d+$/.test(cursor) || !Number.isSafeInteger(Number(cursor))) reject(400, '无效的会话游标。');
-        const state = await admin.snapshot();
-        requireSession();
-        if (user === ''
-          ? !state.groupSessions.some(g => g.chat === chat)
-          : !state.users.some(u => u.id === user && u.enabled) || !state.sessions.some(s => s.user === user && s.chat === chat)) reject(404, '该会话不可查看。');
+        if (history) {
+          ports.audit('history', JSON.stringify([user, chat]));
+          return json(res, 200, { events: admin.history(user, chat, Number(cursor), 200) });
+        }
         if (!res.destroyed) watch(session, res, user, chat, Number(cursor));
         return;
       }
@@ -247,7 +208,7 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
       if (typeof body.password !== 'string' || !timingSafeEqual(hash(body.password), expected)) {
         failures.push(now); reject(401, '管理密码不正确。');
       }
-      admin.audit('login', 'local');
+      ports.audit('login', 'local');
       if (authenticated()) revoke(key);
       if (sessions.size >= 32) revoke(sessions.keys().next().value!);
       const token = randomBytes(32).toString('base64url');
@@ -258,55 +219,32 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
     requireSession();
     const body = await jsonBody(req, res);
     const { signal } = requireSession().abort;
-    const action = `${req.method} ${path}`;
-    switch (action) {
+    const handle = req.method === 'PUT' || req.method === 'POST' ? taskRoute?.[req.method] : undefined;
+    if (handle) return handle(ports, res, body);
+    switch (`${req.method} ${path}`) {
       case 'POST /api/logout':
-        revoke(key); cookie('', 0); admin.audit('logout', 'local'); break;
-      case 'POST /api/stop': admin.stop(); admin.audit('stop', 'assistant'); break;
+        revoke(key); cookie('', 0); ports.audit('logout', 'local'); break;
+      case 'POST /api/stop': admin.stop(); ports.audit('stop', 'assistant'); break;
       case 'POST /api/stop-session': {
         const user = typeof body.user === 'string' ? body.user : '', chat = text(body.chat);
         const stopped = admin.stopSession(user, chat);
-        admin.audit('stop.session.request', JSON.stringify({ user, chat, stopped }));
+        ports.audit('stop.session.request', JSON.stringify({ user, chat, stopped }));
         return json(res, 200, { stopped });
       }
       case 'POST /api/resume':
         if (body.confirm !== true) reject(400, '请明确确认恢复接收新消息。');
-        admin.resume(); admin.audit('resume', 'assistant'); break;
+        admin.resume(); ports.audit('resume', 'assistant'); break;
       case 'PUT /api/users': {
         const rule = { id: text(body.id), label: text(body.label), enabled: flag(body.enabled) };
         admin.setUser(rule);
         if (!rule.enabled) invalidateWatches(rule.id);
-        admin.audit('setUser', JSON.stringify({ id: rule.id, enabled: rule.enabled })); break;
+        ports.audit('setUser', JSON.stringify({ id: rule.id, enabled: rule.enabled })); break;
       }
       case 'DELETE /api/users': {
-        const id = text(body.id); admin.removeUser(id); invalidateWatches(id); admin.audit('removeUser', id); break;
+        const id = text(body.id); admin.removeUser(id); invalidateWatches(id); ports.audit('removeUser', id); break;
       }
       case 'PUT /api/group-policy':
-        admin.setGroupPolicy(body); admin.audit('group.policy', 'mentions'); break;      case 'PUT /api/audit': {
-        const task: AuditTaskView = admin.setAuditTask({
-          enabled: flag(body.enabled), time: auditTime(body.time), chat: auditChat(body.chat),
-        });
-        admin.audit('audit.schedule', JSON.stringify({ enabled: task.enabled, time: task.time, chat: task.chat }));
-        return json(res, 200, task);
-      }
-      case 'PUT /api/host-agent': {
-        if (!Array.isArray(body.users) || body.users.length > 512 || !body.users.every((user) => typeof user === 'string'))
-          reject(400, '实机代理用户列表无效。');
-        const users = admin.setHostAgentUsers([...new Set(body.users as string[])]);
-        admin.audit('hostAgent.users', users.join(','));
-        return json(res, 200, { users, enabled: admin.hostAgentEnabled() });
-      }
-      case 'POST /api/audit/run': {
-        const task = admin.requestAuditRun();
-        admin.audit('audit.run', 'requested');
-        return json(res, 200, task);
-      }
-      case 'POST /api/audit/stop': {
-        const task = admin.stopAuditTask();
-        admin.audit('audit.stop', 'requested');
-        return json(res, 200, task);
-      }
-
+        admin.setGroupPolicy(body); ports.audit('group.policy', 'mentions'); break;
       case 'PUT /api/projects': {
         const rule: ProjectRule = { folder: text(body.folder, 1024), label: text(body.label), enabled: flag(body.enabled),
           external: body.external === undefined ? false : flag(body.external) };
@@ -314,39 +252,37 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
         if (!state.candidates.includes(rule.folder) && (rule.enabled || !state.projects.some(p=>p.folder===rule.folder)))
           reject(400, '启用项目必须选择已正确只读挂载的候选目录。');
         await admin.setProject(rule);
-        admin.audit('setProject', JSON.stringify({ folder: rule.folder, enabled: rule.enabled, external: rule.external })); break;
+        ports.audit('setProject', JSON.stringify({ folder: rule.folder, enabled: rule.enabled, external: rule.external })); break;
       }
       case 'DELETE /api/projects': {
-        const folder = text(body.folder, 1024); admin.removeProject(folder); admin.audit('removeProject', folder); break;
+        const folder = text(body.folder, 1024); admin.removeProject(folder); ports.audit('removeProject', folder); break;
       }
       case 'PUT /api/settings/model':
-        await settings.saveModel(modelDraft(body), signal); admin.audit('settings.model.save', 'model'); break;
+        await settings.saveModel(modelDraft(body), signal); ports.audit('settings.model.save', 'model'); break;
       case 'POST /api/settings/model/test': {
         const latencyMs = await settings.testModel(modelDraft(body), signal); requireSession();
-        admin.audit('settings.model.test', 'model'); return json(res, 200, { latencyMs });
+        ports.audit('settings.model.test', 'model'); return json(res, 200, { latencyMs });
       }
       case 'PUT /api/settings/feishu':
         await settings.saveBot({ appId: text(body.appId), appSecret: optionalSecret(body.appSecret) }, signal);
-        admin.audit('settings.feishu.save', 'bot'); break;
+        ports.audit('settings.feishu.save', 'bot'); break;
       case 'POST /api/settings/feishu/test':
-        await settings.testBot(signal); admin.audit('settings.feishu.test', 'bot'); break;
+        await settings.testBot(signal); ports.audit('settings.feishu.test', 'bot'); break;
       case 'POST /api/settings/authorization': {
         const user = text(body.user);
         if (!Array.isArray(body.scopes) || !body.scopes.length || body.scopes.length > 3 ||
             !body.scopes.every((s): s is Capability => s === 'calendar' || s === 'doc' || s === 'task')) reject(400, '请选择需要的个人权限。');
         const job = settings.startAuthorization(key, user, [...new Set(body.scopes)], signal);
-        admin.audit('settings.user.authorize', user); return json(res, 202, { job });
+        ports.audit('settings.user.authorize', user); return json(res, 202, { job });
       }
       case 'DELETE /api/settings/authorization':
-        settings.cancelAuthorization(key, text(body.id)); admin.audit('settings.user.cancel', 'authorization'); break;
+        settings.cancelAuthorization(key, text(body.id)); ports.audit('settings.user.cancel', 'authorization'); break;
       case 'POST /api/settings/authorization/verify': {
-        const user = text(body.user); await settings.verifyUser(user, signal); admin.audit('settings.user.verify', user); break;
+        const user = text(body.user); await settings.verifyUser(user, signal); ports.audit('settings.user.verify', user); break;
       }
-      case 'POST /api/host-agent/jobs/cancel':
-        return json(res, 200, await admin.cancelWork(text(body.id)));
       case 'DELETE /api/settings/authorization/revoke': {
         const receipt = await settings.revokeUser(text(body.user), signal);
-        admin.audit('settings.user.revoke', text(body.user));
+        ports.audit('settings.user.revoke', text(body.user));
         return json(res, 200, receipt);
       }
       default: reject(404, '未找到此操作。');
@@ -357,7 +293,7 @@ export function createAdminServer(admin: AdminPort, password: string, settings: 
     const start = performance.now();
     res.setHeader('X-Request-Id', requestId);
     const url = req.url?.startsWith('/') && !req.url.startsWith('//') ? URL.parse(req.url, 'http://localhost') : null;
-    const path = url?.origin === 'http://localhost' && !req.url?.startsWith('/\\') && Object.hasOwn(routes, url.pathname) ? url.pathname : 'unknown';
+    const path = url?.origin === 'http://localhost' && !req.url?.startsWith('/\\') && routes.has(url.pathname) ? url.pathname : 'unknown';
     const method = req.method === 'GET' || req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE' ? req.method : 'OTHER';
     const directory: DirectoryTrace = {};
     if (path === '/api/directory') {

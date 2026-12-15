@@ -22,8 +22,9 @@
   }
   function controls() {
     const locked = !view || !stopped() || busy || pending();
-    announce('settingsGate', !runtime ? '尚未确认运行状态，暂不可操作。' : stopped()
-      ? '助手已完全停止，可以维护连接。' : '当前为只读模式。请先全局急停，并等待处理中的任务结束。');
+    announce('settingsGate', !runtime ? '尚未确认运行状态，暂不可操作。' : !stopped()
+      ? '当前为只读模式。请先全局急停，等聊天回复停止后再修改。'
+      : pending() ? '个人授权进行中，暂不可修改设置。' : '助手已完全停止，可以维护连接。');
     el('modelFields').disabled = el('botFields').disabled = locked;
     modelKey.disabled = clearKey.checked;
     el('testBot').disabled = !view?.feishu.bound;
@@ -35,11 +36,9 @@
     el('cancelAuth').disabled = !stopped() || busy;
     el('rotationWarning').hidden = !view?.feishu.hasAppSecret;
     const lock = el('botLock');
-    if (lock) {
-      const message = !runtime ? '尚未确认运行状态，暂不可修改。' : stopped()
-        ? '' : pending() ? '个人授权进行中，暂不可修改。' : '助手正在运行：请先点顶部「全局急停」，等状态变为「已停止」后再修改。';
-      notice(lock, message);
-    }
+    const message = !runtime ? '尚未确认运行状态，暂不可修改。' : !stopped()
+      ? '请先点顶部「全局急停」，等状态变为「已停止」后再修改。' : pending() ? '个人授权进行中，暂不可修改。' : '';
+    notice(lock, message);
   }
 
   function applyView(next, fields) {
@@ -220,7 +219,13 @@
     }
     operate('botResult', '正在验证飞书应用，成功后保存…', async (ticket) => {
       await request('settings/feishu', 'PUT', draft);
-      if (ticket === visit) await loadView('bot', ticket);
+      // The first binding can start chat before the next periodic snapshot.
+      onSettingsRuntime(null);
+      const [refreshed] = await Promise.all([refresh(), ticket === visit && loadView('bot', ticket)]);
+      if (!refreshed && ticket === visit) {
+        result('botResult', '飞书应用已保存，但运行状态刷新失败，请重新载入核对。', 'error');
+        return;
+      }
       return '飞书应用已验证并保存。';
     });
   });

@@ -2,6 +2,82 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './fixture.ts';
 import type { LiveEvent } from '../src/contracts.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { Store } from '../src/store.ts';
+
+test('bound chat starts once, preserves DM and group admission, and stops both listeners', async t => {
+  const f = fixture(t, async (_config, turn) => `回答：${turn.message}`);
+  f.allow('ou_member');
+  const group = { direct: false, mentioned: true, chat: 'oc_group' };
+  const messageListener = t.mock.method(f.feishu, 'listen');
+  const cardListener = t.mock.method(f.cfg.media, 'listen');
+  f.control.startIfEnabled();
+  f.control.startIfEnabled();
+  assert.equal(messageListener.mock.callCount(), 1);
+  assert.equal(cardListener.mock.callCount(), 1);
+  assert.match(await f.send('ou_member', '单聊问题'), /回答：单聊问题/);
+  assert.match(await f.send('ou_group_member', '群聊问题', group), /回答：群聊问题/);
+  const sent = f.sent.length;
+  await f.send('ou_unknown', '名单之外');
+  await f.send('ou_member', '不在所选群', { ...group, chat: 'oc_other' });
+  await f.send('ou_member', '没有提及', { ...group, mentioned: false });
+  await f.send('ou_member', '旧消息', { time: Date.now() - 60_000 });
+  f.control.stop();
+  f.control.startIfEnabled();
+  await f.send('ou_member', '停止后的单聊');
+  await f.send('ou_member', '停止后的群聊', group);
+  assert.equal(f.sent.length, sent);
+  assert.equal(messageListener.mock.calls[0].arguments[0].aborted, true);
+  assert.equal(cardListener.mock.calls[0].arguments[0].aborted, true);
+});
+
+test('normal shutdown allows automatic startup; an explicit stop survives reopen until manual resume', async t => {
+  const f = fixture(t);
+  const path = join(f.dir, 'restart.sqlite');
+  const open = () => new Store(path, f.cfg.tenant);
+  const first = open();
+  first.gate.resume(Date.now());
+  first.pause('shutdown');
+  first.close();
+  const second = open();
+  assert.equal(second.gate.canStart(), true);
+  second.pause('emergency');
+  second.pause('shutdown');
+  second.close();
+  const stopped = open();
+  assert.equal(stopped.gate.canStart(), false);
+  stopped.gate.resume(Date.now());
+  stopped.close();
+  const resumed = open();
+  try { assert.equal(resumed.gate.canStart(), true); } finally { resumed.close(); }
+});
+
+test('upgrade respects the most recent admin action, not the previous process shutdown timestamp', async t => {
+  const f = fixture(t, undefined, { seedStore(path) {
+    const old = new DatabaseSync(path);
+    old.exec(`CREATE TABLE audit(time INTEGER NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL);
+      INSERT INTO audit VALUES(1,'resume','assistant'),(2,'stop','assistant'),(3,'resume','other');`);
+    old.close();
+  }});
+  f.allow('ou_member');
+  f.control.startIfEnabled();
+  await f.send('ou_member', '/help');
+  assert.equal(f.sent.length, 0);
+  f.control.resume();
+  assert.match(await f.send('ou_member', '/help'), /问答/);
+});
+
+test('an unbound startup stays available for configuration without starting chat', async t => {
+  const f = fixture(t);
+  f.cfg.tenant = '';
+  f.control.startIfEnabled();
+  assert.equal((await f.control.snapshot()).mode, 'stopped');
+  assert.throws(() => f.control.resume(), /飞书机器人/);
+  await f.control.configure(new AbortController().signal, async () => { f.cfg.tenant = 'tenant-test'; });
+  f.control.startIfEnabled();
+  assert.equal((await f.control.snapshot()).mode, 'running');
+});
 
 test('stop cancels active and queued work, no late sends, resume ignores pre-stop events', async (t) => {
   const started = Promise.withResolvers<void>(),

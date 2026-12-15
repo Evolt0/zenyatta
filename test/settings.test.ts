@@ -110,6 +110,19 @@ test('removing an allowed user during OAuth prevents activation even if a device
   assert.equal(f.settings.authorization('admin'), null);
 });
 
+test('first bot save starts chat after maintenance, but saving during a stop never clears the stop', async t => {
+  const f = settingsFixture(t);
+  const tenant = f.cfg.tenant;
+  f.cfg.tenant = '';
+  t.mock.method(f.bots, 'install', async (_draft: unknown, _signal: AbortSignal, pin: (tenant: string) => void) => { pin(tenant); });
+  await f.settings.saveBot({ appId: 'cli_example' }, live);
+  assert.equal(f.control.acceptsWork(), true);
+  f.control.stop();
+  while ((await f.control.snapshot()).mode !== 'stopped') await tick();
+  await f.settings.saveBot({ appId: 'cli_example' }, live);
+  assert.equal(f.control.acceptsWork(), false);
+});
+
 test('the state volume pins both tenant and Feishu app after a restart', (t) => {
   const f = settingsFixture(t),
     path = join(f.dir, 'identity.sqlite');

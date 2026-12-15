@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FeishuPort, BriefingSubscription } from '../src/contracts.ts';
-import { BriefingRunner } from '../src/briefing.ts';
+import { BriefingRunner } from '../src/modules/briefing/runner.ts';
 import { Store } from '../src/store.ts';
 
 function setup(t: test.TestContext, failSend = false) {
@@ -14,7 +14,7 @@ function setup(t: test.TestContext, failSend = false) {
   const user = 'ou_user', chat = 'oc_chat';
   store.setUser({ id:user, label:'甲', enabled:true });
   store.beginPrivateTurn(user, chat, 'om_anchor');
-  store.setBriefing(user, chat, '08:30', true);
+  store.office.setBriefing(user, chat, '08:30', true);
   let sends = 0;
   const feishu = {
     agenda: async () => JSON.stringify([{ start:'2026-12-09T09:00:00+08:00', title:'站会' }]),
@@ -29,7 +29,7 @@ function setup(t: test.TestContext, failSend = false) {
   } as unknown as FeishuPort;
   const runner = new BriefingRunner({ store, feishu, zone:'Asia/Shanghai', allowed:() => true });
   t.after(() => runner.close());
-  const subscription = store.briefing(user) as BriefingSubscription;
+  const subscription = store.office.briefing(user) as BriefingSubscription;
   return { store, runner, subscription, sends: () => sends };
 }
 
@@ -38,7 +38,7 @@ test('a subscribed brief sends once per local day and includes only its own agen
   await f.runner.run(f.subscription, AbortSignal.timeout(5000));
   await f.runner.run(f.subscription, AbortSignal.timeout(5000));
   assert.equal(f.sends(), 1);
-  assert.equal(f.store.briefing(f.subscription.user)?.lastStatus, 'sent');
+  assert.equal(f.store.office.briefing(f.subscription.user)?.lastStatus, 'sent');
 });
 
 test('an unknown brief receipt is not retried as a duplicate', async (t) => {
@@ -46,5 +46,5 @@ test('an unknown brief receipt is not retried as a duplicate', async (t) => {
   await f.runner.run(f.subscription, AbortSignal.timeout(5000));
   await f.runner.run(f.subscription, AbortSignal.timeout(5000));
   assert.equal(f.sends(), 1);
-  assert.equal(f.store.briefing(f.subscription.user)?.lastStatus, 'failed');
+  assert.equal(f.store.office.briefing(f.subscription.user)?.lastStatus, 'failed');
 });

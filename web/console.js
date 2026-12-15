@@ -15,7 +15,6 @@ let snapshot,
 const pages = { overview: '工作台', people: '单聊名单', projects: '项目授权', monitor: '实时会话', schedule: '定时任务', agents: '实机代理', settings: '系统设置' };
 let onSettingsRuntime;
 let currentPage = 'overview';
-let auditTask, auditDirty = false, hostAgentView, hostAgentDirty = false;
 function route() {
   const requested = location.hash.slice(1);
   currentPage = Object.hasOwn(pages, requested) ? requested : 'overview';
@@ -28,8 +27,8 @@ function route() {
   document.title = `${pages[currentPage]} · Zenyatta`;
   if (currentPage !== 'monitor') clearStream();
   else if (snapshot) ensureConversation();
-  if (currentPage === 'schedule') void loadAudit();
-  if (currentPage === 'agents') { void loadHostAgent(); void loadWorkJobs(); }
+  if (currentPage === 'schedule') schedule.load();
+  if (currentPage === 'agents') hostAgent.load();
   window.scrollTo(0, 0);
 }
 function emptyState(page, title, detail) {
@@ -273,87 +272,6 @@ function updateSection(section, data) {
   signatures[section] = signature;
   return true;
 }
-function auditChatLabel(chat) {
-  const session = snapshot?.sessions.find((entry) => entry.chat === chat);
-  if (!session) return chat;
-  return `${snapshot.users.find((user) => user.id === session.user)?.label || session.user} · 单聊`;
-}
-function auditChatOptions(current) {
-  const select = el('auditChat'),
-    seen = new Set(),
-    rows = [];
-  for (const session of snapshot?.sessions || []) {
-    if (seen.has(session.chat)) continue;
-    seen.add(session.chat);
-    rows.push([session.chat, auditChatLabel(session.chat)]);
-  }
-  if (current && !seen.has(current)) rows.push([current, `已配置会话 · ${current}`]);
-  select.replaceChildren(new Option('仅保存报告，不发送', ''), ...rows.map(([value, label]) => new Option(label, value)));
-  select.value = current;
-  select.disabled = false;
-  el('auditChatHint').textContent = snapshot?.sessions.length
-    ? '只列出已建立单聊的会话；报告使用机器人发送，不经过模型。'
-    : '还没有已建立单聊的会话；可以先启用巡检并仅保存报告。';
-}
-function auditStatusText(task) {
-  const last = task.lastRun
-    ? `上次执行 ${stamp.format(new Date(task.lastRun))} · ${({ ok: '正常', attention: '需关注', failed: '失败', stopped: '已停止' })[task.lastStatus] || task.lastStatus}`
-    : '尚未执行';
-  const scheduler = task.heartbeat && Date.now() - task.heartbeat < 180000 ? '调度器在线' : '调度器未连接';
-  return `${task.enabled ? '已启用' : '已停止'} · 每天 ${task.time} · ${task.chat ? `推送到 ${auditChatLabel(task.chat)}` : '仅保存报告'} · ${scheduler} · ${last}`;
-}
-function renderAudit(task) {
-  auditTask = task;
-  el('auditEnabled').checked = task.enabled;
-  el('auditTime').value = task.time;
-  auditChatOptions(task.chat);
-  const status = el('auditStatus');
-  status.textContent = auditStatusText(task);
-  status.hidden = false;
-  status.dataset.tone = task.lastStatus === 'failed' ? 'error' : task.lastStatus === 'ok' ? 'ok' : '';
-}
-async function loadAudit() {
-  try {
-    const task = await request('audit');
-    if (!auditDirty) renderAudit(task);
-  } catch (error) {
-    notice(el('error'), `无法读取定时任务：${failure(error)}`);
-  }
-}
-function renderHostAgent(view) {
-  hostAgentView = view;
-  const status = el('hostAgentStatus');
-  status.textContent = view.enabled
-    ? `宿主桥已配置；已授权 ${view.users.length} 位用户。`
-    : '宿主桥未配置（缺少 URL 或令牌），命令会被拒绝。';
-  status.dataset.tone = view.enabled ? 'ok' : 'error';
-  status.hidden = false;
-  const box = el('hostAgentUsers');
-  const users = (snapshot?.users || []).filter((user) => user.enabled);
-  const selected = new Set(view.users);
-  if (!users.length) {
-    box.textContent = '还没有已启用的单聊用户。请先在「单聊名单」添加并启用用户。';
-    return;
-  }
-  box.replaceChildren(...users.map((user) => {
-    const label = node('label', undefined, 'check');
-    const input = node('input');
-    input.type = 'checkbox';
-    input.value = user.id;
-    input.checked = selected.has(user.id);
-    input.addEventListener('change', () => { hostAgentDirty = true; });
-    label.append(input, `${user.label} · ${user.id}`);
-    return label;
-  }));
-}
-async function loadHostAgent() {
-  try {
-    const view = await request('host-agent');
-    if (!hostAgentDirty) renderHostAgent(view);
-  } catch (error) {
-    notice(el('error'), `无法读取实机代理设置：${failure(error)}`);
-  }
-}
 function display(state) {
   snapshot = state;
   el('mode').textContent = modes[state.mode];
@@ -366,11 +284,9 @@ function display(state) {
   el('resume').hidden = state.mode !== 'stopped';
   onSettingsRuntime?.(state);
   access.display(state);
-  if (currentPage === 'schedule' && auditTask && !auditDirty) {
-    auditChatOptions(auditTask.chat);
-    el('auditStatus').textContent = auditStatusText(auditTask);
-  }
-  if (currentPage === 'agents' && hostAgentView && !hostAgentDirty) renderHostAgent(hostAgentView);
+  if (currentPage === 'schedule' && updateSection('schedule', [state.sessions, state.groupSessions, state.groupPolicy, state.users]))
+    schedule.display();
+  if (currentPage === 'agents' && updateSection('agents', state.users)) hostAgent.display();
   if (updateSection('users', state.users)) {
     el('userCount').textContent = state.users.filter((u) => u.enabled).length;
     el('users').replaceChildren(
@@ -471,17 +387,23 @@ function display(state) {
 }
 async function refresh() {
   const ticket = ++version;
-  const state = await request('snapshot');
-  if (ticket === version) display(state);
+  try {
+    const state = await request('snapshot');
+    if (ticket === version) display(state);
+    return true;
+  } catch {
+    if (ticket === version) {
+      onSettingsRuntime?.(null);
+      el('updated').textContent = '获取失败，当前显示可能已过时';
+    }
+    return false;
+  }
 }
 async function poll() {
   if (pollPending || document.hidden) return;
   pollPending = true;
   try {
     await refresh();
-  } catch {
-    onSettingsRuntime?.(null);
-    el('updated').textContent = '获取失败，当前显示可能已过时';
   } finally {
     pollPending = false;
   }
@@ -495,14 +417,11 @@ async function mutate(control, path, method, data, message, dialog) {
   notice(errorBox, '');
   notice(el('message'), '');
   try {
-    await request(path, method, data);
+    const result = await request(path, method, data);
     dialog?.close();
     notice(el('message'), message);
-    try {
-      await refresh();
-    } catch {
-      notice(el('error'), '变更已提交，但状态刷新失败，请重新载入核对。');
-    }
+    if (!await refresh()) notice(el('error'), '变更已提交，但状态刷新失败，请重新载入核对。');
+    return result;
   } catch (e) {
     notice(errorBox, failure(e));
   } finally {
@@ -574,88 +493,8 @@ projectForm.addEventListener('submit', (event) => {
     el('projectDialog'),
   );
 });
-for (const id of ['auditEnabled', 'auditTime', 'auditChat'])
-  el(id).addEventListener('change', () => { auditDirty = true; });
-el('auditForm').addEventListener('submit', (event) => {
-  event.preventDefault();
-  const control = el('saveAudit');
-  control.disabled = true;
-  mutate(
-    control,
-    'audit',
-    'PUT',
-    { enabled: el('auditEnabled').checked, time: el('auditTime').value, chat: el('auditChat').value },
-    '定时任务设置已保存。',
-  ).then(() => {
-    auditDirty = false;
-    void loadAudit();
-    control.disabled = false;
-  });
-});
-el('runAudit').addEventListener('click', () => {
-  const control = el('runAudit');
-  control.disabled = true;
-  mutate(control, 'audit/run', 'POST', {}, '已请求立即执行，宿主调度器会在一分钟内开始。')
-    .then(() => { control.disabled = false; });
-});
-el('stopAudit').addEventListener('click', () => {
-  if (!confirm('停止每日巡检？不会撤回已经生成的报告。')) return;
-  const control = el('stopAudit');
-  control.disabled = true;
-  mutate(control, 'audit/stop', 'POST', {}, '已停止每日巡检。')
-    .then(() => { auditDirty = false; void loadAudit(); control.disabled = false; });
-});
-setInterval(() => {
-  if (currentPage === 'schedule' && !document.hidden && !auditDirty) void loadAudit();
-}, 10000);
-async function showWorkLog(id) {
-  const output = el('workLog');
-  output.hidden = false;
-  output.textContent = '正在读取日志…';
-  const parts = [];
-  let offset = 0;
-  try {
-    for (let page = 0; page < 5; page++) {
-      const log = await request(`host-agent/jobs/output?${new URLSearchParams({ id, offset:String(offset), limit:'12000' })}`);
-      parts.push(log.output);
-      if (log.next >= log.total || log.next <= offset) break;
-      offset = log.next;
-    }
-    output.textContent = parts.join('') || '（暂无输出）';
-  } catch (error) { output.textContent = failure(error); }
-}
-async function loadWorkJobs() {
-  const list = el('workJobList');
-  try {
-    const { jobs } = await request('host-agent/jobs');
-    const labels = new Map((snapshot?.users || []).map(user => [user.id, user.label]));
-    const states = { queued:'排队中', running:'执行中', succeeded:'已完成', failed:'失败', canceled:'已停止', timed_out:'已超时', unknown:'结果待核对' };
-    list.replaceChildren(...jobs.map(job => row(`${job.project} · ${job.agent}`, [
-      `${job.id} · ${states[job.state] || job.state}`,
-      `${labels.get(job.owner) || job.owner} · ${job.createdAt ? stamp.format(job.createdAt) : ''}`,
-    ], [
-      button('日志', () => showWorkLog(job.id)),
-      ...(job.state === 'queued' || job.state === 'running' ? [button('停止', async () => { await request('host-agent/jobs/cancel', 'POST', { id:job.id }); await loadWorkJobs(); }, 'quiet remove')] : []),
-    ])));
-    if (!jobs.length) list.replaceChildren(node('p', '还没有实机任务。', 'hint'));
-  } catch (error) { list.replaceChildren(node('p', failure(error), 'error')); }
-}
-el('refreshWorkJobs').addEventListener('click', loadWorkJobs);
-setInterval(() => { if (currentPage === 'agents' && !document.hidden) void loadWorkJobs(); }, 5000);
-el('hostAgentForm').addEventListener('submit', (event) => {
-  event.preventDefault();
-  const control = el('saveHostAgent');
-  const users = [...el('hostAgentUsers').querySelectorAll('input:checked')].map((input) => input.value);
-  control.disabled = true;
-  mutate(control, 'host-agent', 'PUT', { users }, '实机代理授权已保存。')
-    .then(() => {
-      hostAgentDirty = false;
-      control.disabled = false;
-      void loadHostAgent();
-    });
-});
 el('stop').addEventListener('click', () =>
-  mutate(el('stop'), 'stop', 'POST', {}, '已请求全局急停，请查看当前状态。'),
+  mutate(el('stop'), 'stop', 'POST', {}, '已请求全局急停。重启后仍会保持停止，直至手动恢复运行。'),
 );
 el('resume').addEventListener('click', () => {
   if (confirm('确认恢复助手？只接收新消息，不重跑积压消息或旧确认。'))
@@ -677,6 +516,8 @@ window.addEventListener('pageshow', (event) => {
 document.addEventListener('visibilitychange', poll);
 window.addEventListener('hashchange', route);
 const access = createAccessControls();
+const schedule = createScheduleControls();
+const hostAgent = createHostAgentControls();
 route();
 poll();
 setInterval(poll, 4000);

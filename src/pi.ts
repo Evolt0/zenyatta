@@ -11,7 +11,8 @@ const instant = str({ format: 'date-time', maxLength: 40, description: 'RFC 3339
 const tool = (description: string, parameters: Schema<Args>) => ({ description, parameters, check: compile(parameters, { formats }).check });
 export const tools = {
   list_projects: tool('列出已启用的项目；单聊和群聊都可只读查询。', obj({})),
-  observability: tool('只读查询 prod 可观测性。source=grafana 时按 service/minutes 查 Loki 错误样本；source=sentry 时查 24 小时未解决 Issue。仅巡检接收会话可用，service 限系统说明中列出的服务。', obj({ source: str({ minLength: 1, maxLength: 16, description: 'grafana 或 sentry' }), service: opt(str({ minLength: 1, maxLength: 80 })), minutes: opt(int({ minimum: 1, maximum: 1440 })) })),
+  observability: tool('只读查询 prod 可观测性。source=grafana 时按 service 查 Loki 错误样本：默认近 minutes 分钟（默认 60），也可用 start/end 指定自定义时间段（RFC 3339，含时区，跨度不超过 31 天）；source=sentry 时查 24 小时未解决 Issue。仅巡检接收会话可用，service 限系统说明中列出的服务。', obj({ source: str({ minLength: 1, maxLength: 16, description: 'grafana 或 sentry' }), service: opt(str({ minLength: 1, maxLength: 80 })), minutes: opt(int({ minimum: 1, maximum: 44640 })), start: opt(instant), end: opt(instant) })),
+  holo: tool('只读查询 Hologres 数仓（PostgreSQL 语法）。仅单条 SELECT 或 WITH…SELECT；写操作、DDL、多语句一律拒绝。最多返回 50 行，单元格截断 200 字符；请自带 WHERE/LIMIT。表名用 schema.table 全名。', obj({ sql: str({ minLength: 1, maxLength: 4000, description: '单条只读 SELECT/WITH 查询' }) })),
   list_files: tool('列出已启用项目内指定目录的条目。', obj({ project, path: opt(path) })),
   search_files: tool('在项目或其子目录中搜索文字。', obj({ project, query: str({ minLength: 1, maxLength: 256 }), path: opt(path) })),
   read_file: tool('读取项目文件的带行号片段，起始行从 1 计。', obj({ project, path, start: opt(int({ minimum: 1, maximum: 1_000_000 })), count: opt(int({ minimum: 1, maximum: 200 })) })),
@@ -26,7 +27,7 @@ export const tools = {
 
 export function toolAllowed(name: ToolName, purpose: Turn['purpose']) {
   if (purpose === 'group')
-    return name === 'list_projects' || name === 'list_files' || name === 'read_file' || name === 'search_files';
+    return name === 'list_projects' || name === 'list_files' || name === 'read_file' || name === 'search_files' || name === 'holo';
   if (name === 'submit_patch') return purpose === 'patch';
   if (name === 'observability') return purpose === 'ask';
   if (name === 'list_files') return purpose === 'triage' || purpose === 'patch';
@@ -36,7 +37,7 @@ export function toolAllowed(name: ToolName, purpose: Turn['purpose']) {
 export type ParentMessage = { kind: 'start'; config: ModelConfig; turn: Turn } | { kind: 'result'; id: number; ok: boolean; text: string };
 export type WorkerMessage = { kind: 'tool'; id: number; name: ToolName; args: Args } | { kind: 'answer'; text: string } | { kind: 'failure' }
   | { kind: 'usage'; input: number; output: number; cacheRead: number; cacheWrite: number; durationMs: number };
-export const maxAnswer = 8000;
+export const maxAnswer = 100_000;
 const maxToolResult = 8000;
 const workerFile = new URL('./pi-worker.ts', import.meta.url);
 const appDir = new URL('../', import.meta.url);
@@ -107,8 +108,8 @@ async function runModel(requestId: string, config: ModelConfig, turn: Turn, sign
     child.on('message', (msg: WorkerMessage) => {
       if (lifetime.signal.aborted) return;
       if (answer !== undefined || pending || !msg || typeof msg !== 'object') return fail(lost());
-      if (msg.kind === 'answer' && typeof msg.text === 'string' && msg.text.trim() && msg.text.length <= maxAnswer) {
-        answer = msg.text;
+      if (msg.kind === 'answer' && typeof msg.text === 'string' && msg.text.trim()) {
+        answer = msg.text.length <= maxAnswer ? msg.text : msg.text.slice(0, maxAnswer - 20) + '\n\n[回答过长，已截断]';
       } else if (msg.kind === 'usage') {
         const { input, output, cacheRead, cacheWrite, durationMs } = msg;
         if ([input, output, cacheRead, cacheWrite, durationMs].every(n => Number.isSafeInteger(n) && n >= 0)) {

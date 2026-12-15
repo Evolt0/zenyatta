@@ -90,6 +90,7 @@ export function fixture(
   const control = new Control(cfg);
   t.after(async () => {
     await control.close();
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   });
   function message(user: string, text: string, extra: Partial<Incoming> = {}): Incoming {

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type { HostAgentClient, WorkJob, WorkLog } from './contracts.ts';
+import type { HostAgentClient, WorkJob, WorkLog } from '../contracts.ts';
 
 export interface HostAgentConfig {
   url: string;

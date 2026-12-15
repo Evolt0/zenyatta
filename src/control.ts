@@ -1,12 +1,10 @@
 import type { GroupPolicy } from './access-contracts.ts';
 import type {
-  AdminPort, AuditTaskView, HostAgentClient, Incoming, LiveEvent, ProjectRule, Snapshot, UserRule, WorkJob, WorkLog,
+  ChatAdminPort, Incoming, LiveEvent, ProjectRule, Snapshot, UserRule,
 } from './contracts.ts';
-import { Conversations, isFixRequest, type ConversationSetup } from './conversation.ts';
+import { Conversations, isFixRequest, type ConversationSetup } from './modules/chat/conversation.ts';
 import { projectCandidates, projectInventory } from './projects.ts';
-import type { AuditRunner } from './audit-runner.ts';
 import { SettingsError } from './settings-contracts.ts';
-import { HostAgentError } from './host-agent.ts';
 import { withMessageRequest } from './requests.ts';
 
 export interface ControlSetup extends ConversationSetup {
@@ -23,11 +21,12 @@ interface Job {
 }
 const OPEN_ID = /^ou_[A-Za-z0-9_-]{1,96}$/;
 
-export class Control implements AdminPort {
+export class Control implements ChatAdminPort {
   private cfg: ControlSetup;
   private groupPolicy: GroupPolicy;
   private conversations: Conversations;
   private since = 0;
+  private closing = false;
   private epoch = 0;
   private jobs = new Set<Job>();
   private nextJobId = 1;
@@ -67,55 +66,8 @@ export class Control implements AdminPort {
       feedSeq: this.cfg.feed.tail,
     };
   }
-  auditTask(): AuditTaskView {
-    return this.cfg.store.auditTask();
-  }
-  setAuditTask(input: { enabled: boolean; time: string; chat: string }): AuditTaskView {
-    const task = this.cfg.store.setAuditTask(input);
-    if (!task.enabled) this.cfg.audit?.stop();
-    this.cfg.audit?.wake();
-    return task;
-  }
-  requestAuditRun(): AuditTaskView {
-    const task = this.cfg.store.requestAuditRun();
-    this.cfg.audit?.runNow();
-    return task;
-  }
-  hostAgentUsers(): string[] {
-    return this.cfg.store.hostAgentUsers();
-  }
-  setHostAgentUsers(users: string[]): string[] {
-    const known = new Set(this.cfg.store.users().filter((user) => user.enabled).map((user) => user.id));
-    if (users.some((user) => !known.has(user))) throw new Error('实机代理用户必须是已启用的单聊用户。');
-    return this.cfg.store.setHostAgentUsers(users);
-  }
-  hostAgentEnabled(): boolean {
-    return !!this.cfg.hostAgent?.enabled;
-  }
   acceptsWork() { return !!this.since; }
   revokeUserContext(user: string) { this.invalidate(user, false); }
-  private async hostOperation<T>(operation: () => Promise<T>): Promise<T> {
-    try { return await operation(); }
-    catch (error) {
-      throw new SettingsError(502, error instanceof HostAgentError ? error.message : '宿主代理操作失败；请检查宿主桥、令牌和网络。');
-    }
-  }
-  async workJobs() {
-    if (!this.cfg.hostAgent?.enabled) throw new SettingsError(409, '宿主代理尚未配置。');
-    return this.hostOperation(() => this.cfg.hostAgent!.list(undefined, AbortSignal.timeout(15_000)));
-  }
-  async workLogs(id: string, offset: number, limit: number): Promise<WorkLog> {
-    if (!this.cfg.hostAgent?.enabled) throw new SettingsError(409, '宿主代理尚未配置。');
-    return this.hostOperation(() => this.cfg.hostAgent!.logs(id, offset, limit, undefined, AbortSignal.timeout(15_000)));
-  }
-  async cancelWork(id: string): Promise<WorkJob> {
-    if (!this.cfg.hostAgent?.enabled) throw new SettingsError(409, '宿主代理尚未配置。');
-    return this.hostOperation(() => this.cfg.hostAgent!.cancel(id, undefined, AbortSignal.timeout(15_000)));
-  }
-  stopAuditTask(): AuditTaskView {
-    this.cfg.audit?.stop();
-    return this.cfg.store.stopAuditTask();
-  }
   setGroupPolicy(policy: unknown) {
     this.groupPolicy = this.cfg.store.setGroupPolicy(policy);
     for (const job of this.jobs) if (job.group) job.abort.abort();
@@ -125,9 +77,6 @@ export class Control implements AdminPort {
       this.groupPolicy.mode === 'all' ||
       (this.groupPolicy.mode === 'selected' && this.groupPolicy.chats.some((entry) => entry.id === chat))
     );
-  }
-  audit(action: string, target: string) {
-    this.cfg.store.audit(action, target);
   }
   private invalidate(user: string, forgetSession: boolean) {
     if (this.maintenance?.user === user) this.maintenance.abort.abort();
@@ -212,7 +161,7 @@ export class Control implements AdminPort {
     const targets = [...this.jobs].filter((j) => j.user === user && j.chat === chat);
     for (const job of targets) {
       job.abort.abort();
-      const remote = this.cfg.store.workOwner(job.id, user, chat);
+      const remote = this.cfg.store.workspace.workOwner(job.id, user, chat);
       if (remote && this.cfg.hostAgent)
         void this.cfg.hostAgent.cancel(remote, user, AbortSignal.timeout(10_000)).catch(() => {});
     }
@@ -243,13 +192,17 @@ export class Control implements AdminPort {
       for (const user of this.cfg.store.users()) this.invalidate(user.id, true);
     });
   }
+  startIfEnabled() {
+    if (this.cfg.tenant && !this.closing && this.cfg.store.gate.canStart()) this.resume();
+  }
   resume() {
     if (this.since) return;
+    if (this.closing) throw new SettingsError(409, '服务正在关闭。');
     if (this.maintenance) throw new SettingsError(409, '配置或个人授权尚未结束，请等待或取消后再恢复。');
     if (this.connection || this.jobs.size) throw new Error('请等待本地工作退出。');
     if (!this.cfg.tenant) throw new SettingsError(409, '请先到「系统设置」配置并验证飞书机器人。');
     const now = Date.now();
-    this.cfg.store.resume(now);
+    this.cfg.store.gate.resume(now);
     this.since = now;
     this.epoch++;
     const abort = new AbortController();
@@ -273,13 +226,16 @@ export class Control implements AdminPort {
     this.connection = { abort, done };
   }
   stop() {
+    this.halt('emergency');
+  }
+  private halt(reason: 'emergency' | 'shutdown') {
     this.since = 0;
     this.epoch++;
     this.maintenance?.abort.abort();
     for (const j of this.jobs) j.abort.abort();
     this.conversations.stopMonitors();
     this.connection?.abort.abort();
-    this.cfg.store.transaction(() => this.cfg.store.pause());
+    this.cfg.store.pause(reason);
     this.cfg.research.invalidate();
   }
   private mark(messageId: string) {
@@ -311,7 +267,7 @@ export class Control implements AdminPort {
       job.user === m.user && job.chat === m.chat && (id === undefined || job.id === id)
     );
     if (!targets.length) {
-      const remote = id === undefined ? undefined : this.cfg.store.workOwner(id, m.user, m.chat);
+      const remote = id === undefined ? undefined : this.cfg.store.workspace.workOwner(id, m.user, m.chat);
       if (remote && this.cfg.hostAgent) {
         const job = await this.cfg.hostAgent.cancel(remote, m.user, AbortSignal.timeout(10_000)).catch(() => undefined);
         await this.cfg.feishu.reply(m, job ? `已请求停止任务 ${job.id}，当前状态：${job.state}。` : `没有找到任务 #${id}，或停止请求未送达；请查询状态核对。`, AbortSignal.timeout(10_000));
@@ -322,7 +278,7 @@ export class Control implements AdminPort {
     }
     for (const job of targets) {
       job.abort.abort();
-      const remote = this.cfg.store.workOwner(job.id, job.user, job.chat);
+      const remote = this.cfg.store.workspace.workOwner(job.id, job.user, job.chat);
       if (remote && this.cfg.hostAgent) await this.cfg.hostAgent.cancel(remote, job.user, AbortSignal.timeout(10_000)).catch(() => {});
     }
     this.cfg.store.audit('stop', JSON.stringify({ user: m.user, ids: targets.map((job) => job.id) }));
@@ -359,7 +315,7 @@ export class Control implements AdminPort {
     if (duplicate) {
       const c = /^确认\s*(\d{1,12})$/.exec(original.text.trim());
       if (!c || !original.direct) return;
-      const d = store.getDraft(m.user, m.chat, Number(c[1]));
+      const d = store.office.getDraft(m.user, m.chat, Number(c[1]));
       if (d?.state !== 'success' || d.delivered) return;
     }
     if (original.direct && /^\/stop(?:\s|$)/.test(m.text.trim())) {
@@ -418,18 +374,16 @@ export class Control implements AdminPort {
     }
   }
   async close() {
-    this.stop();
+    this.closing = true;
+    this.halt('shutdown');
     clearInterval(this.prune);
     await Promise.allSettled([
       ...[...this.jobs].map((j) => j.done),
       this.connection?.done,
       this.maintenance?.done,
     ]);
-    await this.cfg.audit?.close();
     this.conversations.close();
-    this.cfg.briefing?.close();
     this.cfg.feed.close();
     this.cfg.research.close();
-    this.cfg.store.close();
   }
 }

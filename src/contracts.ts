@@ -14,6 +14,7 @@ export type ToolName =
   | 'list_tasks'
   | 'propose_task'
   | 'observability'
+  | 'holo'
   | 'submit_patch';
 export type Role = 'user' | 'assistant';
 export interface ChatLine {
@@ -128,6 +129,19 @@ export interface AuditTaskView {
   lastReport: string;
   heartbeat: number;
 }
+export interface ReportTaskView {
+  enabled: boolean;
+  time: string;
+  chat: string;
+  org: string;
+  days: number;
+  runSeq: number;
+  stopSeq: number;
+  lastRun: number;
+  lastStatus: string;
+  lastReport: string;
+  heartbeat: number;
+}
 export interface BriefingSubscription {
   user: string;
   chat: string;
@@ -170,27 +184,41 @@ export interface Snapshot {
   feedSeq: number;
 }
 export interface AdminPort {
+  chat: ChatAdminPort;
+  schedules: ScheduleAdminPort;
+  workspace: WorkspaceAdminPort;
+  audit(action: string, target: string): void;
+}
+export interface ChatAdminPort {
   snapshot(): Promise<Snapshot>;
   setUser(rule: UserRule): void;
   removeUser(id: string): void;
   setProject(rule: ProjectRule): Promise<void>;
   removeProject(folder: string): void;
-  setGroupPolicy(policy: unknown): void;  hostAgentUsers(): string[];
-  setHostAgentUsers(users: string[]): string[];
-  hostAgentEnabled(): boolean;
-  workJobs(): Promise<WorkJob[]>;
-  workLogs(id: string, offset: number, limit: number): Promise<WorkLog>;
-  cancelWork(id: string): Promise<WorkJob>;
-
-  auditTask(): AuditTaskView;
-  setAuditTask(input: { enabled: boolean; time: string; chat: string }): AuditTaskView;
-  requestAuditRun(): AuditTaskView;
-  stopAuditTask(): AuditTaskView;
+  setGroupPolicy(policy: unknown): void;
   stop(): void;
   resume(): void;
   // Empty user watches or reads the whole chat (group conversations).
   watch(user: string, chat: string, after: number, emit: (e: LiveEvent) => void): () => void;
   history(user: string, chat: string, before: number, limit: number): LiveEvent[];
   stopSession(user: string, chat: string): number;
-  audit(action: string, target: string): void;
+}
+export interface WorkspaceAdminPort {
+  hostAgentUsers(): string[];
+  setHostAgentUsers(users: string[]): string[];
+  hostAgentEnabled(): boolean;
+  workJobs(): Promise<WorkJob[]>;
+  workLogs(id: string, offset: number, limit: number): Promise<WorkLog>;
+  cancelWork(id: string): Promise<WorkJob>;
+}
+export interface ScheduleAdminPort {
+  auditTask(): AuditTaskView;
+  setAuditTask(input: { enabled: boolean; time: string; chat: string }): AuditTaskView;
+  requestAuditRun(): AuditTaskView;
+  stopAuditTask(): AuditTaskView;
+  reportTask(): ReportTaskView;
+  setReportTask(input: { enabled: boolean; time: string; chat: string; org: string; days: number }): ReportTaskView;
+  requestReportRun(): ReportTaskView;
+  stopReportTask(): ReportTaskView;
+  reportFile(org: string, date: string): string | undefined;
 }

@@ -63,8 +63,8 @@ export class Settings implements ConsoleSettings {
   testModel(input: ModelDraft, signal: AbortSignal) {
     return this.control.configure(signal, (s) => this.models.test(this.models.resolve(input), s));
   }
-  saveBot(input: BotDraft, signal: AbortSignal) {
-    return this.control.configure(signal, async (s) => {
+  async saveBot(input: BotDraft, signal: AbortSignal) {
+    await this.control.configure(signal, async (s) => {
       await this.bots.install(input, s, (tenant) => {
         s.throwIfAborted();
         this.setup.store.pinBot(tenant, input.appId);
@@ -77,6 +77,8 @@ export class Settings implements ConsoleSettings {
       this.setup.feishu = feishu;
       this.setup.media = makeMedia(config, feishu.botCall);
     });
+    // The maintenance lock must be released before starting the new listeners.
+    this.control.startIfEnabled();
   }
   testBot(signal: AbortSignal) {
     return this.control.configure(signal, (s) => this.bots.verify(s));
