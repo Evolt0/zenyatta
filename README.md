@@ -2,9 +2,9 @@
 
 Zenyatta 是部署在本机的飞书助手。一个 Docker 容器负责单聊、群聊问答、定时巡检和数据报表。需要修改代码时，再在宿主机上运行实机代理。管理台只监听本机地址。
 
-管理台示意（早期界面）：
+管理台预览（隔离演示环境，尚未绑定飞书机器人）：
 
-![Zenyatta 本机管理台](docs/reference/console-preview.png)
+![Zenyatta 工作台：服务连接、最近会话和全局急停](docs/reference/console-preview.png)
 
 ---
 
