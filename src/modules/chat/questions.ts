@@ -2,7 +2,7 @@ import type { ChatLine, Incoming, TaskSpec } from '../../contracts.ts';
 import { redact } from '../../live.ts';
 import { prefetchObservability } from '../agent/observability.ts';
 import { authorizedObservability, groupTools, privateTools } from '../agent/tools.ts';
-import { DRAFT_COMMAND } from './commands.ts';
+import { DRAFT_COMMAND, workspaceCommand } from './commands.ts';
 import type { ConversationSetup, PrivateTurn } from './conversation.ts';
 import { replyGroup } from './delivery.ts';
 
@@ -54,6 +54,10 @@ export class Questions {
     else for (const key of this.memory.keys()) if (key.startsWith(`${user}:`)) this.memory.delete(key);
   }
 
+  forgetGroups() {
+    for (const key of this.memory.keys()) if (key.startsWith('group:')) this.memory.delete(key);
+  }
+
   close() {
     clearInterval(this.timer);
     this.memory.clear();
@@ -80,7 +84,9 @@ export class Questions {
     const text = m.text.trim(), question = text.replace(/^\/ask(?:\s+|$)/, '').trim();
     store.touchGroupChat(m.chat);
     const speaker = store.users().find((u) => u.id === m.user)?.label || m.user;
-    feed.publish(m.user, m.chat, 'user', `${speaker}：${text || '［图片］'}`);
+    const task = workspaceCommand(question);
+    const restricted = fix || !!task || privateOnly(text);
+    feed.publish(m.user, m.chat, 'user', `${speaker}：${restricted ? '［单聊内容已隐藏］' : text || '［图片］'}`);
     if (feishu.chatName && !store.groupSessions().find((g) => g.chat === m.chat)?.name) {
       const name = await feishu.chatName(m.chat, AbortSignal.any([signal, AbortSignal.timeout(5000)])).catch(() => undefined);
       guard();
@@ -88,7 +94,9 @@ export class Questions {
     }
 
     let body: string;
-    if (fix || privateOnly(text)) {
+    if (task === '自进化') {
+      body = '自进化仅限已开通实机代理的用户在本人单聊中操作。';
+    } else if (restricted) {
       body = '私人资料、修复和写入只在本人获准的单聊中处理。请在单聊中继续；不要在群里发送授权码或敏感资料。';
     } else if (!question || text === '/help') {
       body = '在群里 @我 并写下问题（也可用 /ask）。我结合本群最近对话回答，可用只读工具查询已启用项目的代码并附引用；私人资料、云文档和写操作请在单聊继续。';
@@ -97,7 +105,7 @@ export class Questions {
     } else {
       // A group turn never loads the speaker's DM history, context or personal tools.
       const { history, remember } = this.recent(`group:${m.chat}`);
-      const { dispatch, citations } = groupTools(setup, m.chat, signal, guard);
+      const { dispatch, citations, projects } = groupTools(setup, m.chat, signal, guard);
       try {
         feed.publish(m.user, m.chat, 'generating', '正在处理');
         const answer = await runPi(
@@ -108,7 +116,7 @@ export class Questions {
             history,
             context: '',
             zone,
-            projects: store.enabledProjects().map(({ folder, label }) => ({ folder, label })),
+            projects: projects().map(({ folder, label }) => ({ folder, label })),
           },
           signal,
           dispatch
@@ -136,6 +144,7 @@ export class Questions {
 
     const { history, remember } = this.recent(`${user}:${chat}`);
     const { dispatch, evidence, eligible } = privateTools(setup, message, history, explicitAsk || fixing, signal, guard);
+    if (ask && workspaceCommand(question)) return reply('实机任务和自进化请直接在本人单聊中发送指令，不要加 /ask。');
     feed.publish(user, chat, 'generating', '正在处理');
     if (fixing) {
       return research.fix({

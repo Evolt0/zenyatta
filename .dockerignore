@@ -2,9 +2,9 @@
 !package.json
 !package-lock.json
 !Dockerfile
-!src/
-!src/**
-!web/
-!web/**
-!ops/
+!src/**/*.ts
+!web/*.html
+!web/*.css
+!web/*.js
+!web/reports/livechat-template.html
 !ops/install-cli.sh

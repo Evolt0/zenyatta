@@ -1,11 +1,42 @@
 'use strict';
 
 function createScheduleControls() {
+  let joinedGroups = [], groupsLoadedAt = 0, groupsLoading = null;
+
+  async function loadJoinedGroups(force = false) {
+    if (groupsLoading) return groupsLoading;
+    if (!force && Date.now() - groupsLoadedAt < 30_000) return false;
+    const task = (async () => {
+      const loaded = new Map();
+      let cursor = '';
+      for (let page = 0; page < 20; page++) {
+        const query = new URLSearchParams({ kind: 'chats' });
+        if (cursor) query.set('cursor', cursor);
+        const result = await request(`directory?${query}`);
+        for (const item of result.items || []) {
+          if (item.kind === 'chat' && /^oc_[A-Za-z0-9_-]{1,100}$/.test(item.id))
+            loaded.set(item.id, item.name || item.id);
+        }
+        const next = result.next || '';
+        if (!next || next === cursor) break;
+        cursor = next;
+      }
+      joinedGroups = [...loaded].map(([id, name]) => ({ id, name }));
+      groupsLoadedAt = Date.now();
+      return true;
+    })();
+    groupsLoading = task.catch(() => false).finally(() => { groupsLoading = null; });
+    return groupsLoading;
+  }
+
   function chatOptions(select, current, includeGroups) {
     const choices = new Map();
     if (includeGroups) {
       for (const { chat, name } of snapshot?.groupSessions || []) choices.set(chat, `${name || chat} · 群聊`);
       for (const { id, name } of snapshot?.groupPolicy.chats || []) {
+        if (!choices.has(id)) choices.set(id, `${name} · 群聊`);
+      }
+      for (const { id, name } of joinedGroups) {
         if (!choices.has(id)) choices.set(id, `${name} · 群聊`);
       }
     } else {
@@ -102,10 +133,14 @@ function createScheduleControls() {
 
   const audit = panel('audit', '每日巡检', el('runAudit'), el('stopAudit'));
   const report = panel('report', '每日数据报表', el('runReport'), el('stopReport'));
-  function load() {
+  async function load(forceGroups = false) {
     void audit.load();
     void report.load();
+    if (await loadJoinedGroups(forceGroups)) {
+      audit.display();
+      report.display();
+    }
   }
-  setInterval(() => { if (currentPage === 'schedule' && !document.hidden) load(); }, 10000);
+  setInterval(() => { if (currentPage === 'schedule' && !document.hidden) void load(); }, 10000);
   return { load, display() { audit.display(); report.display(); } };
 }

@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture } from './fixture.ts';
 
-test('enabled projects are readable in every admitted DM and allowed group; external opt-in only gates cloud DM use', async (t) => {
+test('enabled projects are shared by admitted users and groups subject to model opt-in', async (t) => {
   const seen: { purpose?: string; message: string; history: string[] }[] = [];
   const f = fixture(t, async (_c, turn, s, call) => {
     seen.push({ purpose: turn.purpose, message: turn.message, history: turn.history.map((h) => h.text) });
@@ -61,6 +61,38 @@ test('enabled projects are readable in every admitted DM and allowed group; exte
   // Disabled projects disappear from group answers too.
   const closed = await f.send('ou_public', '再看入口', { direct: false, chat: 'oc_group', mentioned: true });
   assert.match(closed, /没有可查询的项目/);
+});
+
+test('cloud groups cannot list or read local-only projects, or replay them after revocation', async t => {
+  const group = { direct: false, chat: 'oc_group', mentioned: true };
+  const pending = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const f = fixture(t, async (_config, turn, signal, call) => {
+    if (turn.message === '读取') return call('read_file', { project: 'demo', path: 'entry.ts' }, signal);
+    if (turn.message === '暂缓') {
+      pending.resolve();
+      await release.promise;
+      return '旧授权下的答复';
+    }
+    const list = await call('list_projects', {}, signal);
+    const read = await call('read_file', { project: 'demo', path: 'entry.ts' }, signal).catch(() => '拒绝读取');
+    return JSON.stringify([turn.projects, turn.history, list, read]);
+  });
+  mkdirSync(join(f.root, 'demo'));
+  writeFileSync(join(f.root, 'demo', 'entry.ts'), 'localOnlyValue');
+  f.cfg.model.local = false;
+  f.control.resume();
+  const project = { folder: 'demo', label: '本地项目', enabled: true, external: true };
+  await f.control.setProject(project);
+  assert.match(await f.send('ou_public', '读取', group), /localOnlyValue/);
+  const inflight = f.send('ou_public', '暂缓', group);
+  await pending.promise;
+  await f.control.setProject({ ...project, external: false });
+  release.resolve();
+  await inflight;
+  assert.ok(!f.sent.some(item => item.text.includes('旧授权下的答复')));
+  const answer = await f.send('ou_public', '再查', group);
+  assert.match(answer, /拒绝读取/);
+  assert.doesNotMatch(answer, /demo|本地项目|localOnlyValue/);
 });
 
 test('group answers share per-chat memory across members without touching DM context', async (t) => {

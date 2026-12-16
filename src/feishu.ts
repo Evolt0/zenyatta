@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { FeishuPort, Incoming } from './contracts.ts';
+import type { FeishuPort, Incoming, ReplyMode } from './contracts.ts';
+import { buildReplyCard, shouldUseCard, splitReply } from './feishu-reply.ts';
 import { SettingsError } from './settings-contracts.ts';
 import { elapsed, inRequest } from './requests.ts';
 
@@ -294,9 +296,10 @@ function incoming(line: string, tenant: string, bot: string): Incoming | undefin
       }
     }
   }
+  const thread = typeof evt.thread_id === 'string' && /^[\w-]{1,160}$/.test(evt.thread_id);
   return { tenant, id: evt.message_id, chat: evt.chat_id, user: evt.sender_id, time: Number(evt.create_time),
     text: content, direct: evt.chat_type === 'p2p', human: evt.sender_type === 'user' && evt.sender_id !== bot,
-    mentioned, ...(matches(evt.reply_to, MSG) && { parent: evt.reply_to }), ...(image && { imageKey: image[1] }) };
+    mentioned, ...(matches(evt.reply_to, MSG) && { parent: evt.reply_to }), ...(image && { imageKey: image[1] }), ...(thread && { thread: true }) };
 }
 
 // Unlike readline, cap a single unterminated line. Stream encoding preserves split UTF-8 sequences.
@@ -449,27 +452,19 @@ function taskWriteReceipt(data: unknown, guid: string): FeishuTaskWriteReceipt {
   if (row.guid !== guid) throw unavailable();
   return {guid,confirmed:record(row.confirmed),...(typeof row.already_completed === 'boolean' && {alreadyCompleted:row.already_completed})};
 }
-// Feishu rejects oversized message bodies; split long answers into sequential cards.
-const CHUNK = 18_000;
+// Feishu rejects oversized message bodies; split long answers into sequential replies.
 const MAX_BODY = 200_000;
-function chunkBody(body: string): string[] {
-  if (body.length <= CHUNK) return [body];
-  const chunks: string[] = [];
-  let rest = body;
-  while (rest.length > CHUNK) {
-    let cut = rest.lastIndexOf('\n', CHUNK);
-    if (cut < CHUNK / 2) cut = CHUNK;
-    chunks.push(rest.slice(0, cut));
-    rest = rest.slice(cut);
+async function withReplyDir<T>(run: (dir: string) => Promise<T>): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), 'zen-feishu-'));
+  try {
+    return await run(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
-  if (rest) chunks.push(rest);
-  return chunks.map((chunk, i) => (i ? `（续 ${i + 1}）\n` : '') + chunk);
 }
-const card = (content: string) => ({
-  schema: '2.0',
-  header: { title: { tag: 'plain_text', content: 'Zenyatta' }, template: 'blue' },
-  body: { elements: [{ tag: 'markdown', content }] },
-});
+function useCard(body: string, mode: ReplyMode = 'auto') {
+  return mode === 'card' || (mode === 'auto' && shouldUseCard(body));
+}
 export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: string[], signal: AbortSignal): Promise<unknown> } {
   if (!isAbsolute(cfg.credentials) || !isAbsolute(cfg.bin)) throw invalid();
   const botHome = join(cfg.credentials,'bot');
@@ -478,6 +473,39 @@ export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: stri
     await verifyUser(cfg, home, user, signal);
     return payload(await cliJSON(cfg, home, [...args,'--as','user'], signal), 'user');
   };
+  async function writeTemp(dir: string, name: string, content: string) {
+    await writeFile(join(dir, name), content, { mode: 0o600 });
+  }
+  async function sendReplyFile(
+    anchor: string, file: string, card: boolean, key: string, signal: AbortSignal, cwd: string,
+    thread: boolean, expectedChat?: string
+  ) {
+    const args = [
+      'im', '+messages-reply', '--as', 'bot', '--message-id', anchor,
+      ...(card ? ['--msg-type', 'interactive', '--content'] : ['--markdown']),
+      `@./${file}`, '--idempotency-key', key, ...(thread ? ['--reply-in-thread'] : []),
+    ];
+    const data = record(payload(await cliJSON(cfg, botHome, args, signal, { cwd }), 'bot'));
+    if (!matches(data.message_id, MSG) || (expectedChat !== undefined && data.chat_id !== expectedChat)) throw unavailable();
+    return data.message_id as string;
+  }
+  async function replyChunk(
+    anchor: string, chunk: string, index: number, complex: boolean, signal: AbortSignal, dir: string,
+    thread: boolean, expectedChat?: string
+  ) {
+    const key = randomUUID();
+    const markdownFile = `reply-${index}.md`;
+    await writeTemp(dir, markdownFile, chunk);
+    if (!complex) return sendReplyFile(anchor, markdownFile, false, key, signal, dir, thread, expectedChat);
+    const cardFile = `card-${index}.json`;
+    await writeTemp(dir, cardFile, JSON.stringify(buildReplyCard(chunk)));
+    try {
+      return await sendReplyFile(anchor, cardFile, true, key, signal, dir, thread, expectedChat);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return sendReplyFile(anchor, markdownFile, false, key, signal, dir, thread, expectedChat);
+    }
+  }
   return {
     listen(signal, receive, state) {
       return listenBotEvents(cfg, receiveKey, signal, (line,bot) => {
@@ -490,37 +518,45 @@ export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: stri
       const name = data.name;
       return typeof name === 'string' && name.trim() && !/[\p{Cc}\p{Cf}]/u.test(name) ? name.trim().slice(0, 100) : undefined;
     },
-    async reply(m, body, signal) {
+    async reply(m, body, signal, mode) {
       if (m.tenant !== cfg.tenant || (!m.direct && (!m.mentioned || m.fixAction)) || !m.human || !matches(m.id, MSG) || !matches(m.chat,CHAT) || !body.trim() || body.length > MAX_BODY) throw invalid();
-      const chunks = chunkBody(body);
-      let anchor = m.id;
-      for (const chunk of chunks) {
-        const data = record(payload(await cliJSON(cfg, botHome, ['im','+messages-reply','--message-id',anchor,'--msg-type','interactive','--content',JSON.stringify(card(chunk)),'--as','bot'], signal), 'bot'));
-        if (!matches(data.message_id, MSG) || data.chat_id !== m.chat) throw unavailable();
-        anchor = data.message_id as string;
-      }
+      const chunks = splitReply(body), complex = useCard(body, mode);
+      await withReplyDir(async dir => {
+        let anchor = m.id;
+        for (let index = 0; index < chunks.length; index++) {
+          anchor = await replyChunk(anchor, chunks[index]!, index, complex, signal, dir, !!m.thread, m.chat);
+        }
+      });
     },
     async pending(m, signal) {
       if (m.tenant !== cfg.tenant || !m.direct || !m.human || !matches(m.id, MSG) || !matches(m.chat, CHAT)) throw invalid();
-      const card = {
-        schema: '2.0',
-        header: { title: { tag: 'plain_text', content: 'Zenyatta' }, template: 'grey' },
-        body: { elements: [{ tag: 'markdown', content: '思考中…' }] },
-      };
-      const data = record(payload(await cliJSON(cfg, botHome, ['im','+messages-reply','--message-id',m.id,'--msg-type','interactive','--content',JSON.stringify(card),'--as','bot'], signal), 'bot'));
-      if (!matches(data.message_id, MSG) || data.chat_id !== m.chat) throw unavailable();
-      return data.message_id as string;
+      return withReplyDir(async dir => {
+        await writeTemp(dir, 'card.json', JSON.stringify(buildReplyCard('思考中…', {
+          template: 'grey',
+          widthMode: 'compact',
+          subtitle: '正在处理请求',
+          tags: [{ text: '处理中', color: 'neutral' }],
+        })));
+        return sendReplyFile(m.id, 'card.json', true, randomUUID(), signal, dir, !!m.thread, m.chat);
+      });
     },
-    async patch(messageId, body, signal) {
+    async patch(messageId, body, signal, mode) {
       if (!matches(messageId, MSG) || !body.trim() || body.length > MAX_BODY) throw invalid();
-      const chunks = chunkBody(body);
-      await cliJSON(cfg, botHome, ['im','messages','patch','--message-id',messageId,'--data',JSON.stringify({ content: JSON.stringify(card(chunks[0]!)) }),'--as','bot'], signal);
-      let anchor = messageId;
-      for (const chunk of chunks.slice(1)) {
-        const data = record(payload(await cliJSON(cfg, botHome, ['im','+messages-reply','--message-id',anchor,'--msg-type','interactive','--content',JSON.stringify(card(chunk)),'--as','bot'], signal), 'bot'));
-        if (!matches(data.message_id, MSG)) throw unavailable();
-        anchor = data.message_id as string;
-      }
+      const chunks = splitReply(body), complex = useCard(body, mode);
+      await withReplyDir(async dir => {
+        await writeTemp(dir, 'patch-0.json', JSON.stringify({ content: JSON.stringify(buildReplyCard(chunks[0]!)) }));
+        await writeTemp(dir, 'reply-0.md', chunks[0]!);
+        let anchor = messageId;
+        try {
+          await cliJSON(cfg, botHome, ['im','messages','patch','--message-id',messageId,'--data','@./patch-0.json','--as','bot'], signal, { cwd: dir });
+        } catch (error) {
+          if (signal.aborted) throw error;
+          anchor = await sendReplyFile(messageId, 'reply-0.md', false, randomUUID(), signal, dir, false);
+        }
+        for (let index = 1; index < chunks.length; index++) {
+          anchor = await replyChunk(anchor, chunks[index]!, index, complex, signal, dir, false);
+        }
+      });
     },
     async agenda(user, start, end, signal) {
       const span = dateValue(end) - dateValue(start);
@@ -580,7 +616,7 @@ export function makeFeishu(cfg: FeishuConfig): FeishuPort & { botCall(args: stri
       if (!matches(user,OPEN) || !matches(chat,CHAT) || !body.trim() || body.length > MAX_BODY || !matches(key,/^[A-Za-z0-9_-]{1,50}$/)) throw invalid();
       const detail = record(payload(await cliJSON(cfg,botHome,['api','GET',`/open-apis/im/v1/chats/${chat}`,'--as','bot'],signal),'bot'));
       if (detail.chat_mode !== 'p2p' || detail.p2p_target_id !== user) throw invalid();
-      const chunks = chunkBody(body);
+      const chunks = splitReply(body);
       let first = '';
       for (const [index, chunk] of chunks.entries()) {
         const data = record(payload(await cliJSON(cfg,botHome,['im','+messages-send','--chat-id',chat,'--markdown','-',

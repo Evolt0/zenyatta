@@ -13,6 +13,25 @@ export interface HoloResult {
   rows: (string | null)[][];
   truncated: boolean;
 }
+export class HoloQueryError extends Error {}
+
+// Database messages may quote row values, server addresses or connection identities.
+// Only locally constructed validation errors and known SQLSTATE hints can reach Pi.
+const sqlHints = new Map([
+  ['42P01', '表不存在，请核对表名和所属 schema。'],
+  ['42703', '列不存在，请核对字段名和别名。'],
+  ['42601', 'SQL 语法错误。'],
+  ['42883', '函数或操作符不匹配，请核对参数类型。'],
+  ['22P02', '输入值与目标类型不匹配。'],
+  ['57014', '查询已取消或超时，请缩小范围。'],
+]);
+
+export function toHoloQueryError(error: unknown): HoloQueryError {
+  if (error instanceof HoloQueryError) return error;
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  const hint = typeof code === 'string' && sqlHints.get(code);
+  return new HoloQueryError(hint ? `Hologres SQL 错误（${code}）：${hint}` : 'Hologres 查询失败，请检查连接、权限或稍后重试。');
+}
 
 const MAX_ROWS = 50;
 const MAX_CELL = 200;
@@ -24,11 +43,11 @@ const STATEMENT_MS = 20_000;
 // before anything reaches the server.
 export function checkHoloSQL(sql: unknown): string {
   if (typeof sql !== 'string' || !sql.trim() || sql.length > MAX_SQL)
-    throw new Error('SQL 为空或过长（最多 4000 字符）。');
+    throw new HoloQueryError('SQL 为空或过长（最多 4000 字符）。');
   let text = sql.trim();
   // Strip line/block comments so they cannot smuggle statements or confuse the prefix check.
   text = text.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ').trim();
-  if (!text) throw new Error('SQL 只有注释，没有查询。');
+  if (!text) throw new HoloQueryError('SQL 只有注释，没有查询。');
   // Split on semicolons outside quotes/dollar-quotes; only one statement (optional trailing ;) allowed.
   const statements: string[] = [];
   let current = '', quote = '', dollar = '';
@@ -55,20 +74,20 @@ export function checkHoloSQL(sql: unknown): string {
   }
   statements.push(current);
   const nonEmpty = statements.map((s) => s.trim()).filter(Boolean);
-  if (nonEmpty.length !== 1) throw new Error('只允许单条查询，不能用分号拼接多条语句。');
+  if (nonEmpty.length !== 1) throw new HoloQueryError('只允许单条查询，不能用分号拼接多条语句。');
   text = nonEmpty[0]!;
   if (!/^(?:select|with)\b/i.test(text))
-    throw new Error('只允许 SELECT 或 WITH … SELECT 只读查询。');
+    throw new HoloQueryError('只允许 SELECT 或 WITH … SELECT 只读查询。');
   if (/\b(?:insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|call|do|set|reset|vacuum|analyze|cluster|reindex|refresh|import|export|begin|commit|rollback|listen|notify|prepare|execute|deallocate|discard|lock|merge)\b/i.test(text))
-    throw new Error('查询包含写操作或会话控制关键字，已拒绝。');
+    throw new HoloQueryError('查询包含写操作或会话控制关键字，已拒绝。');
   // WITH must end in a plain SELECT, not data-modifying CTEs (already keyword-checked) or SELECT INTO.
-  if (/\binto\b/i.test(text)) throw new Error('不允许 SELECT INTO。');
+  if (/\binto\b/i.test(text)) throw new HoloQueryError('不允许 SELECT INTO。');
   if (/\bfor\s+(?:update|share|no\s+key\s+update|key\s+share)\b/i.test(text))
-    throw new Error('不允许锁定行（FOR UPDATE/SHARE）。');
+    throw new HoloQueryError('不允许锁定行（FOR UPDATE/SHARE）。');
   if (/\bpg_(?:read_file|ls_dir|stat_file|sleep|terminate_backend|cancel_backend)\b/i.test(text))
-    throw new Error('不允许文件系统或进程控制函数。');
+    throw new HoloQueryError('不允许文件系统或进程控制函数。');
   if (/\bdblink|postgres_fdw|\blo_import|\blo_export/i.test(text))
-    throw new Error('不允许外部数据或大对象导入导出。');
+    throw new HoloQueryError('不允许外部数据或大对象导入导出。');
   return text;
 }
 

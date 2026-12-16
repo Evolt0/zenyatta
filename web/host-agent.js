@@ -11,7 +11,7 @@ function createHostAgentControls() {
     const status = el('hostAgentStatus');
     status.textContent = view.enabled
       ? `宿主桥已配置；已授权 ${view.users.length} 位用户。`
-      : '宿主桥未配置（缺少 URL 或令牌），命令会被拒绝。';
+      : '宿主桥未配置，/work 和自进化代码任务不可用。已授权用户仍可在私聊中调整回复方式。';
     status.dataset.tone = view.enabled ? 'ok' : 'error';
     status.hidden = false;
     fields.disabled = false;

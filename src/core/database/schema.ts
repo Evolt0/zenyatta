@@ -13,6 +13,12 @@ export function initializeSchema(db: DatabaseSync) {
       CREATE INDEX IF NOT EXISTS drafts_owner ON drafts(user,chat,state);
       CREATE TABLE IF NOT EXISTS audit(time INTEGER NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL); CREATE INDEX IF NOT EXISTS audit_time ON audit(time);
       CREATE TABLE IF NOT EXISTS host_agent_users(user TEXT PRIMARY KEY REFERENCES users ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS evolution_drafts(
+        user TEXT NOT NULL REFERENCES host_agent_users(user) ON DELETE CASCADE, chat TEXT NOT NULL,
+        code TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('reply','omp','agy')), value TEXT NOT NULL,
+        base INTEGER NOT NULL, expires INTEGER NOT NULL, offered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user,chat));
+      CREATE TABLE IF NOT EXISTS reply_versions(
+        version INTEGER PRIMARY KEY, mode TEXT NOT NULL CHECK(mode IN ('auto','card','markdown')), user TEXT NOT NULL, time INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS chat_history(seq INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, text TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS work_links(local_id INTEGER PRIMARY KEY, remote_id TEXT UNIQUE NOT NULL, user TEXT NOT NULL, chat TEXT NOT NULL, project TEXT NOT NULL, agent TEXT NOT NULL, prompt TEXT NOT NULL, updated INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS work_links_owner ON work_links(user,chat,updated);

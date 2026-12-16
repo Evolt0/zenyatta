@@ -49,6 +49,10 @@ export class Conversations {
     this.setup.research.invalidate(user);
   }
 
+  forgetGroups() {
+    this.questions.forgetGroups();
+  }
+
   close() {
     this.questions.close();
     this.stopMonitors();

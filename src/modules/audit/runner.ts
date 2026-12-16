@@ -4,7 +4,7 @@ import type { AuditTaskView } from '../../contracts.ts';
 import type { ScheduleStore } from '../../core/database/schedules.ts';
 import { DailyScheduler, localDay } from '../../core/scheduler/daily.ts';
 import { sendReport } from '../../core/scheduler/send.ts';
-import type { ObservabilityPort } from '../../integrations/observability.ts';
+import { DEFAULT_LOKI_MINUTES, type ObservabilityPort } from '../../integrations/observability.ts';
 
 export interface AuditConfig {
   zone: string;
@@ -59,7 +59,7 @@ async function inspect({ zone, observability }: AuditConfig, date: string, at: n
   const [sentry, errors] = await Promise.all([
     collect(() => observability.querySentry(signal)),
     Promise.all(observability.services.map(async (service) => ({
-      service, ...await collect(() => observability.queryErrors(service, 60, signal)),
+      service, ...await collect(() => observability.queryErrors(service, DEFAULT_LOKI_MINUTES, signal)),
     }))),
   ]);
   const unavailable = sentry.error || errors.some((entry) => entry.error);
@@ -69,7 +69,7 @@ async function inspect({ zone, observability }: AuditConfig, date: string, at: n
     `# Zenyatta 生产环境巡检 · ${date}`,
     '',
     `生成时间：${started}  `,
-    '数据窗口：Loki 近 1 小时错误级样本；Sentry 24 小时未解决  ',
+    '数据窗口：Loki 近 24 小时错误级样本；Sentry 24 小时未解决  ',
     `结论：**${unavailable ? '部分不可用' : found ? '需关注' : '正常'}**`,
     '',
     '## Sentry（24 小时未解决）',
@@ -78,7 +78,7 @@ async function inspect({ zone, observability }: AuditConfig, date: string, at: n
   if (sentry.error) lines.push(`未查询：${sentry.error}`);
   else if (!sentry.rows.length) lines.push('没有未解决 Issue。');
   else lines.push(...sentry.rows.map((issue) => `- ${issue.shortId} · ${issue.title} · ${issue.count} 次 · ${issue.lastSeen}`));
-  lines.push('', '## prod 错误级样本（近 1 小时）', '');
+  lines.push('', '## prod 错误级样本（近 24 小时）', '');
   for (const entry of errors) {
     lines.push(`### ${entry.service}`, '');
     if (entry.error) lines.push(`查询失败：${entry.error}`);

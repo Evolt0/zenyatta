@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { fixture } from './fixture.ts';
 import { loadKnowledge } from '../src/knowledge.ts';
 import { runPi } from '../src/pi.ts';
+import { prefetchObservability, queryObservability } from '../src/modules/agent/observability.ts';
+import { toHoloQueryError } from '../src/integrations/hologres.ts';
 import type { ModelConfig, Turn } from '../src/contracts.ts';
 import { withMessageRequest } from '../src/requests.ts';
 
@@ -305,6 +307,23 @@ test('admitted /ask traverses Pi, the real project document and Feishu delivery 
   assert.ok(!JSON.stringify(requests).includes('TEST-DOC-79'));
 });
 
+test('default Loki observability window is 24 hours for prefetch and tool queries', async () => {
+  const calls: { service: string; minutes: number }[] = [];
+  const client = {
+    services: ['svc-a'],
+    async querySentry() { return []; },
+    async queryErrors(service: string, minutes: number) {
+      calls.push({ service, minutes });
+      return [];
+    },
+  };
+  const prefetched = await prefetchObservability(client, '巡检一下 svc-a', AbortSignal.timeout(1000));
+  assert.match(prefetched, /Loki svc-a 近 24 小时：没有 error 级样本。/);
+  const result = await queryObservability(client, { source: 'grafana', service: 'svc-a' }, AbortSignal.timeout(1000));
+  assert.equal(result.citation, 'Grafana/Loki svc-a 近 24 小时错误样本');
+  assert.deepEqual(calls, [{ service: 'svc-a', minutes: 1440 }, { service: 'svc-a', minutes: 1440 }]);
+});
+
 test('Grafana uses the requested minutes for the cited sample window only in the authorized DM', async (t) => {
   const f = fixture(t, async (_config, _turn, signal, call) =>
     call('observability', { source: 'grafana', service: 'svc-a', minutes: 90 }, signal)
@@ -328,6 +347,23 @@ test('Grafana uses the requested minutes for the cited sample window only in the
   const denied = await f.send('ou_a', 'Grafana svc-a 近 90 分钟的错误');
   assert.doesNotMatch(denied, /75 分钟前的超时/);
   assert.deepEqual(windows, [90]);
+});
+
+test('holo SQL errors are returned to the model for correction', async (t) => {
+  const { config, requests } = await endpoint(t, (n) =>
+    n === 1
+      ? toolStep('holo', { sql: 'select missing from dwd.missing' })
+      : { delta: { content: '已按错误信息修正 SQL。' }, finish_reason: 'stop' }
+  );
+  const answer = await runPi(config, turn, AbortSignal.timeout(12000), async (name) => {
+    assert.equal(name, 'holo');
+    throw toHoloQueryError(Object.assign(new Error('private provider diagnostic'), { code: '42703' }));
+  });
+  assert.equal(answer, '已按错误信息修正 SQL。');
+  const tool = requests[1]!.body.messages.find((m) => m.role === 'tool');
+  assert.ok(JSON.stringify(tool?.content).includes('42703'));
+  assert.doesNotMatch(JSON.stringify(tool?.content), /private provider diagnostic/);
+  assert.ok(JSON.stringify(tool?.content).includes('请根据错误修正 SQL'));
 });
 
 test('observability accepts a custom start/end window and rejects invalid ranges', async (t) => {

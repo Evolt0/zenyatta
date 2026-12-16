@@ -26,6 +26,8 @@ interface SentryIssue {
 }
 type Range = { start: number; end: number };
 
+export const DEFAULT_LOKI_MINUTES = 24 * 60;
+
 export interface ObservabilityPort {
   readonly services: string[];
   queryErrors(service: string, minutes: number, signal: AbortSignal, range?: Range): Promise<Sample[]>;

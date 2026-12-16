@@ -74,6 +74,7 @@ export class Store extends Repository {
       this.db.exec('DROP TABLE IF EXISTS grants');
       this.gate.initialize();
       this.office.cancelPending();
+      this.run('DELETE FROM evolution_drafts');
       this.office.recover();
       this.prune();
     });
@@ -86,6 +87,7 @@ export class Store extends Repository {
     this.run('DELETE FROM seen WHERE time<?', now - 2 * 86400000);
     this.run('DELETE FROM audit WHERE time<?', now - 30 * 86400000);
     this.run('DELETE FROM chat_history WHERE time<?', now - 30 * 86400000);
+    this.run('DELETE FROM evolution_drafts WHERE expires<=?', now);
     this.office.prune(now);
   }
   pinBot(tenant: string, app: string) {
@@ -106,6 +108,7 @@ export class Store extends Repository {
       if (reason === 'emergency') this.gate.emergencyStop();
       else this.gate.reset();
       this.office.cancelPending();
+      this.run('DELETE FROM evolution_drafts');
     });
   }
   groupPolicy(legacyChats: ReadonlySet<string>): GroupPolicy {
@@ -215,6 +218,7 @@ export class Store extends Repository {
   clearSession(user: string, chat: string) {
     this.context(user, chat, '');
     this.office.clearSession(user, chat);
+    this.run('DELETE FROM evolution_drafts WHERE user=? AND chat=?', user, chat);
   }
   context(user: string, chat: string, summary: string) {
     const now = Date.now();
@@ -259,6 +263,7 @@ export class Store extends Repository {
   }
   clearUser(user: string, forgetSession: boolean) {
     this.office.clearUser(user);
+    this.run('DELETE FROM evolution_drafts WHERE user=?', user);
     if (forgetSession) this.run('DELETE FROM sessions WHERE user=?', user);
     else this.run("UPDATE sessions SET context='' WHERE user=?", user);
   }

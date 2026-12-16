@@ -120,8 +120,10 @@ test('project and work commands expose only the current user view and return a r
   assert.match(await f.send('ou_a','/work list'), /remote-1.*已完成/);
   assert.match(await f.send('ou_a','/work status remote-1'), /已完成/);
   assert.match(await f.send('ou_a','/work logs remote-1 4'), /日志内容/);
+  assert.doesNotMatch(JSON.stringify(f.control.history('ou_a', 'oc_ou_a', 0, 200)), /日志内容/);
   const submit = await f.send('ou_a','/work omp orders 修复回调');
   assert.match(submit, /实机任务已提交：remote-1/);
+  assert.doesNotMatch(JSON.stringify(f.control.history('ou_a', 'oc_ou_a', 0, 200)), /修复回调/);
   const local = /\/stop (\d{1,12}) 停止/.exec(submit)?.[1];
   assert.ok(local);
   await f.send('ou_a', `/stop ${local}`);

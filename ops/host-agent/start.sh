@@ -30,4 +30,6 @@ if [ -z "${ZEN_HOST_AGENT_PROJECTS:-}" ]; then
   exit 1
 fi
 export ZEN_HOST_AGENT_PROJECTS
+# Self-development uses this checkout, not a directory selected by the message sender.
+export ZEN_HOST_AGENT_SELF_ROOT="$ROOT"
 exec node "$ROOT/ops/host-agent/bridge.mjs"

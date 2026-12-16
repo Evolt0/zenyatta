@@ -48,6 +48,8 @@ export class HostAgent implements HostAgentClient {
       if (response.status === 401) throw new HostAgentError('宿主桥拒绝了令牌；请重新生成并同步 host-agent-token。');
       if (response.status === 404) throw new HostAgentError(path === '/jobs' ? '宿主桥不支持任务接口；请重启宿主桥以加载当前版本。' : '没有找到该实机任务。');
       if (response.status === 429) throw new HostAgentError('已达到实机任务并发上限，请等待正在执行的任务结束。');
+      if (response.status === 400 && error === 'unknown project' && body && typeof body === 'object' && 'project' in body && body.project === '@self')
+        throw new HostAgentError('宿主桥尚未加载自进化目标。请在宿主机重启新版实机代理服务。');
       if (response.status === 400) throw new HostAgentError(error === 'unknown project' ? '项目未在宿主桥配置。' : '宿主桥拒绝了无效任务参数。');
       throw new HostAgentError(`宿主桥返回 ${response.status}；任务状态需要重新核对。`);
     }

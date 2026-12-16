@@ -128,6 +128,7 @@ test('a partial audit keeps successful sources, records attention and consumes t
     enabled: true, time: '20:00', chat: '', runSeq: 0, stopSeq: 0, lastRun: 0, lastStatus: '', lastReport: '', heartbeat: 0,
   };
   const records: string[] = [];
+  const windows: { service: string; minutes: number }[] = [];
   const runner = new AuditRunner({
     auditTask: () => task,
     heartbeatAuditTask() { task.heartbeat = Date.now(); },
@@ -137,7 +138,8 @@ test('a partial audit keeps successful sources, records attention and consumes t
     observability: {
       services: ['orders', 'search'],
       async querySentry() { throw new Error('Sentry HTTP 503'); },
-      async queryErrors(service) {
+      async queryErrors(service, minutes) {
+        windows.push({ service, minutes });
         if (service === 'search') throw new Error('Grafana HTTP 502');
         return [{ level: 'critical', text: 'queue unavailable' }];
       },
@@ -152,6 +154,9 @@ test('a partial audit keeps successful sources, records attention and consumes t
   assert.equal(task.lastReport, join(reportDir, '2026-04-06.md'));
   const report = readFileSync(task.lastReport, 'utf8');
   assert.match(report, /部分不可用/);
+  assert.match(report, /数据窗口：Loki 近 24 小时错误级样本/);
+  assert.match(report, /## prod 错误级样本（近 24 小时）/);
+  assert.deepEqual(windows, [{ service: 'orders', minutes: 1440 }, { service: 'search', minutes: 1440 }]);
   assert.match(report, /未查询：Sentry HTTP 503/);
   assert.match(report, /### orders\n\n- critical · queue unavailable/);
   assert.match(report, /### search\n\n查询失败：Grafana HTTP 502/);

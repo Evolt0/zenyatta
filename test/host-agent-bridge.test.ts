@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -55,6 +55,7 @@ class Bridge {
         ZEN_HOST_AGENT_PORT: String(port),
         ZEN_HOST_AGENT_STATE: join(this.dir, 'state'),
         ZEN_HOST_AGENT_PROJECTS: JSON.stringify({ demo: join(this.dir, 'project') }),
+        ZEN_HOST_AGENT_SELF_ROOT: this.dir,
         ZEN_HOST_AGENT_MAX_CONCURRENT: String(this.options.global ?? 2),
         ZEN_HOST_AGENT_MAX_CONCURRENT_PER_USER: String(this.options.perUser ?? 1),
         ZEN_HOST_AGENT_MAX_OUTPUT: String(this.options.maxOutput ?? 30_000),
@@ -210,6 +211,14 @@ test('jobs authenticate, validate, execute and expose list/status/result', async
   assert.equal((await bridge.request('/jobs', 'POST', { owner: 'alice', project: 'demo', agent: 'omp', prompt: 'x', timeoutMs: 0 })).status, 400);
   assert.equal((await bridge.request(`/jobs/${created.id}/output?offset=nope`)).status, 400);
   assert.doesNotMatch(bridge.logs, /bridge-test-token|run test/);
+});
+
+test('self-development runs in the launcher checkout, never in a requested project path', async t => {
+  const { bridge, dir } = await fixture(t, `console.log(process.cwd());`);
+  const job = await bridge.create('alice', 'omp', { project: '@self', cwd: join(dir, 'project') });
+  assert.equal((await bridge.wait(job.id)).state, 'succeeded');
+  assert.equal((await bridge.output(job.id)).output.trim(), realpathSync(dir));
+  assert.equal((await bridge.request('/work', 'POST', { project: '@self', agent: 'omp', prompt: 'run' })).status, 400);
 });
 
 test('omp job output mirrors live transcript tool activity before the final answer', async (t) => {

@@ -32,6 +32,7 @@ export interface Incoming {
   human: boolean;
   mentioned?: boolean;
   parent?: string;
+  thread?: boolean;
   imageKey?: string;
   fixAction?: { id: string; confirm: boolean };
 }
@@ -70,11 +71,12 @@ export interface HostAgentClient {
   logs(id: string, offset: number, limit: number, owner?: string, signal?: AbortSignal): Promise<WorkLog>;
   cancel(id: string, owner?: string, signal?: AbortSignal): Promise<WorkJob>;
 }
+export type ReplyMode = 'auto' | 'card' | 'markdown';
 export interface FeishuPort {
   listen(signal: AbortSignal, receive: (m: Incoming) => void, state: (s: string) => void): Promise<void>;
-  reply(m: Incoming, text: string, signal: AbortSignal): Promise<void>;
+  reply(m: Incoming, text: string, signal: AbortSignal, mode?: ReplyMode): Promise<void>;
   pending?(m: Incoming, signal: AbortSignal): Promise<string>;
-  patch?(messageId: string, text: string, signal: AbortSignal): Promise<string | void>;
+  patch?(messageId: string, text: string, signal: AbortSignal, mode?: ReplyMode): Promise<string | void>;
   agenda(user: string, start: string, end: string, signal: AbortSignal): Promise<string>;
   document(user: string, url: string, signal: AbortSignal): Promise<string>;
   searchDocuments?(user: string, query: string, signal: AbortSignal): Promise<FeishuDocumentSearch>;

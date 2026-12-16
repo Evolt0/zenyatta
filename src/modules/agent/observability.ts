@@ -1,8 +1,15 @@
 import type { Args } from '../../contracts.ts';
-import type { ObservabilityPort } from '../../integrations/observability.ts';
+import { DEFAULT_LOKI_MINUTES, type ObservabilityPort } from '../../integrations/observability.ts';
 import { parseRange, textArg } from './arguments.ts';
 
-const DEFAULT_MINUTES = 60;
+const DEFAULT_MINUTES = DEFAULT_LOKI_MINUTES;
+
+function windowLabel(minutes: number): string {
+  if (minutes === 1440) return '近 24 小时';
+  if (minutes % 1440 === 0) return `近 ${minutes / 1440} 天`;
+  if (minutes % 60 === 0) return `近 ${minutes / 60} 小时`;
+  return `近 ${minutes} 分钟`;
+}
 
 export async function prefetchObservability(
   client: ObservabilityPort | undefined,
@@ -21,7 +28,7 @@ export async function prefetchObservability(
   for (const service of services.slice(0, 3)) {
     signal.throwIfAborted();
     const samples = await client.queryErrors(service, DEFAULT_MINUTES, deadline).catch(() => null);
-    const label = `Loki ${service} 近 ${DEFAULT_MINUTES} 分钟：`;
+    const label = `Loki ${service} ${windowLabel(DEFAULT_MINUTES)}：`;
     if (samples === null) lines.push(label + '查询失败。');
     else if (!samples.length) lines.push(label + '没有 error 级样本。');
     else lines.push(label, ...samples.slice(0, 3).map((sample) => `- ${sample.level} · ${sample.text}`));
@@ -40,7 +47,7 @@ function grafanaWindow(args: Args) {
   const minutes = Number(args.minutes ?? DEFAULT_MINUTES);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 44640)
     throw new Error('查询窗口必须是 1 到 44640 分钟（31 天）；更长或指定日期请用 start/end。');
-  return { range: undefined, minutes, label: `近 ${minutes} 分钟` };
+  return { range: undefined, minutes, label: windowLabel(minutes) };
 }
 
 export async function queryObservability(client: ObservabilityPort | undefined, args: Args, signal: AbortSignal) {

@@ -14,6 +14,9 @@ test('model changes require a stop; after reset the next allowed DM uses the new
   f.control.resume();
   f.allow(user);
   await f.send(user, '/help');
+  const group = { direct: false, mentioned: true, chat: 'oc_group' };
+  f.cfg.runPi = async () => '旧模型的群聊内容';
+  assert.match(await f.send('ou_public', '本机群聊', group), /旧模型的群聊内容/);
   await assert.rejects(async () => f.settings.saveModel(draft, live), /急停/);
   assert.equal(f.cfg.model.model, 'test');
   f.control.stop();
@@ -37,6 +40,8 @@ test('model changes require a stop; after reset the next allowed DM uses the new
   f.control.resume();
   assert.match(await f.send(user, '新话题'), /模型已切换/);
   assert.deepEqual(actual, [`${draft.model}@${draft.baseUrl}`]);
+  f.cfg.runPi = async (_config, turn) => JSON.stringify(turn.history);
+  assert.equal(await f.send('ou_public', '切换后', group), '[]');
 });
 
 test('OAuth link and cancellation belong to the initiating admin session; no resume or reconfiguration during binding', async (t) => {

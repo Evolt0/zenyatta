@@ -28,7 +28,7 @@ async function fixture(t: TestContext) {
   // and a disposable credential root. Do not inherit host profiles or tokens.
   await writeFile(bin, `#!${await realpath(process.execPath)}
 const fs=require('node:fs'),p=require('node:path');
-const a=process.argv.slice(2),root=__dirname,i=a.at(-1),mode=fs.existsSync(p.join(root,'mode'))?fs.readFileSync(p.join(root,'mode'),'utf8'):'';
+const a=process.argv.slice(2),root=__dirname,i=a[a.indexOf('--as')+1]||a.at(-1),mode=fs.existsSync(p.join(root,'mode'))?fs.readFileSync(p.join(root,'mode'),'utf8'):'';
 fs.appendFileSync(p.join(root,'calls'),JSON.stringify({a,home:process.env.HOME,config:process.env.LARKSUITE_CLI_CONFIG_DIR,data:process.env.LARKSUITE_CLI_DATA_DIR})+'\\n');
 const send=d=>console.log(JSON.stringify({ok:true,identity:i,data:d,_notice:'not model input'}));
 if(a[2]==='/open-apis/authen/v1/user_info')send({open_id:mode==='wrong-user'?'ou_wrong':${JSON.stringify(user)},tenant_key:mode==='wrong-tenant'?'other':${JSON.stringify(tenant)}});
@@ -53,7 +53,16 @@ else if(a[0]==='event'&&a[1]==='consume'){
  for(const m of events)console.log(JSON.stringify(m));
 } else if(a[1]==='stop')console.log('{}');
 else if(a[0]==='api' && /^\\/open-apis\\/im\\/v1\\/chats\\/oc_/.test(a[2]))send({chat_mode:mode==='group-chat'?'group':'p2p',p2p_target_id:${JSON.stringify(user)},name:mode==='unnamed'?'':mode==='dirty-name'?'bad\\u0007name':'研发一群'});
-else if(a[0]==='im') {fs.writeFileSync(p.join(root,'reply'),fs.readFileSync(0));send({message_id:a[1]==='+messages-send'?'om_brief':'om_reply',chat_id:${JSON.stringify(chat)}})}
+else if(a[0]==='im') {
+  const flag=a.findIndex(x=>x==='--markdown'||x==='--content'||x==='--data'), val=flag>=0?a[flag+1]:'';
+  const content=val.startsWith('@')?fs.readFileSync(p.join(process.cwd(),val.slice(1)),'utf8'):val==='-'?fs.readFileSync(0,'utf8'):val;
+  fs.appendFileSync(p.join(root,'messages'),JSON.stringify({a,cwd:process.cwd(),content})+'\\n');
+  fs.writeFileSync(p.join(root,'reply'),content);
+  if((mode==='card-reject'&&a[1]==='+messages-reply'&&a.includes('interactive'))||(mode==='patch-reject'&&a[1]==='messages')) {
+    console.error(JSON.stringify({ok:false,error:{type:'api',code:230099}}));process.exit(1);
+  }
+  send({message_id:a[1]==='+messages-send'?'om_brief':'om_reply',chat_id:${JSON.stringify(chat)}})
+}
 else if(a[0]==='calendar')send(mode==='empty'?[]:[{summary:'Review',start_time:{datetime:${JSON.stringify(start)}},end_time:{datetime:${JSON.stringify(end)}},description:'private notes',attendees:['not needed']}]);
 else if(a[0]==='docs'&&a[1]==='+search')send({has_more:true,page_token:'doc-next',results:[{title_highlighted:'<h>Review</h> notes',summary_highlighted:'Private <hb>summary</hb>',result_meta:{doc_types:'docx',url:'https://a.feishu.cn/docx/record',update_time_iso:${JSON.stringify(end)}},private_comment:'not returned'}]});
 else if(a[0]==='docs'){if(mode==='hang'){fs.writeFileSync(p.join(root,'pid'),String(process.pid));require('node:net').connect(p.join(root,'ready.sock'))}else send({document:{content:a[a.indexOf('--doc')+1].endsWith('#share-section')?'Selected action':'Action B',reference_map:{comments:'unrelated private comment'}}})}
@@ -65,7 +74,8 @@ else process.exit(2);
 `,{mode:0o700});
   const cfg = {bin,credentials:root,tenant,zone:'Asia/Shanghai'};
   return {cfg,cli:makeFeishu(cfg),root,bot,home,mode:(s:string)=>writeFile(join(root,'mode'),s),
-    calls:async ():Promise<{a:string[];home:string;config:string;data:string}[]> => (await readFile(join(root,'calls'),'utf8')).trim().split('\n').map(s=>JSON.parse(s))};
+    calls:async ():Promise<{a:string[];home:string;config:string;data:string}[]> => (await readFile(join(root,'calls'),'utf8')).trim().split('\n').map(s=>JSON.parse(s)),
+    messages:async ():Promise<{a:string[];cwd:string;content:string}[]> => (await readFile(join(root,'messages'),'utf8')).trim().split('\n').map(s=>JSON.parse(s))};
 }
 
 test('tenant verification suggests the exact scope without leaking CLI diagnostics', async t => {
@@ -104,15 +114,96 @@ test('uses sender context, returns only relevant agenda/doc data, and requires a
   const calls=await f.calls();
   assert.ok(calls.slice(0,-1).every(c=>c.home===f.home && c.config===join(f.home,'config') && c.data===join(f.home,'data') && c.a.at(-1)==='user'));
   assert.deepEqual(calls.find(c=>c.a[0]==='calendar')?.a,['calendar','+agenda','--calendar-id','primary','--start',start,'--end',end,'--format','json','--as','user']);
-  const reply = calls.at(-1)!.a;
-  assert.deepEqual(reply.slice(0,7),['im','+messages-reply','--message-id','om_text_001','--msg-type','interactive','--content']);
-  assert.deepEqual(JSON.parse(reply[7]!), { schema: '2.0', header: { title: { tag: 'plain_text', content: 'Zenyatta' }, template: 'blue' }, body: { elements: [{ tag: 'markdown', content: body }] } });
-  assert.equal(reply[8], '--as'); assert.equal(reply[9], 'bot');
+  const sent = (await f.messages()).at(-1)!;
+  assert.deepEqual(sent.a.slice(0,7),['im','+messages-reply','--as','bot','--message-id','om_text_001','--markdown']);
+  assert.equal(sent.a[7], '@./reply-0.md');
+  assert.equal(sent.a[8], '--idempotency-key');
+  assert.match(sent.a[9]!, /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/);
+  assert.equal(sent.content, body);
   assert.equal(calls.at(-1)?.home,f.bot);
   await assert.rejects(f.cli.reply({...message,chat:'oc_wrong'},'wrong chat',signal));
   await f.cli.reply({...message,direct:false,mentioned:true},'群回复',signal);
   await assert.rejects(f.cli.reply({...message,direct:false,mentioned:true,chat:'oc_wrong'},'群回复',signal));
   await assert.rejects(f.cli.reply({...message,direct:false,mentioned:false},'群回复',signal));
+});
+
+test('complex replies use Card 2.0 with root tables and fall back to markdown on card rejection', async t => {
+  const f = await fixture(t);
+  const body = '## 概览\n\n| 指标 | 数值 |\n| --- | ---: |\n| 会话 | 48 |\n| 有效咨询 | 26 |\n\n## 详情\n\n- 第一条\n- 第二条';
+  await f.cli.reply(message, body, signal);
+  const sent = (await f.messages()).at(-1)!;
+  assert.deepEqual(sent.a.slice(0,6),['im','+messages-reply','--as','bot','--message-id','om_text_001']);
+  assert.deepEqual(sent.a.slice(6,10),['--msg-type','interactive','--content','@./card-0.json']);
+  assert.equal(sent.a[10], '--idempotency-key');
+  const card: {
+    schema: string; config: { width_mode: string }; header: { title: { content: string } };
+    body: { elements: { tag: string; content?: string; columns?: { display_name: string }[]; rows?: Record<string, string>[] }[] };
+  } = JSON.parse(sent.content);
+  assert.equal(card.schema, '2.0');
+  assert.equal(card.config.width_mode, 'fill');
+  assert.equal(card.header.title.content, 'Zenyatta');
+  const table = card.body.elements.find((element) => element.tag === 'table');
+  assert.ok(table, 'table must be a root body element');
+  assert.deepEqual(table.columns?.map((column) => column.display_name), ['指标', '数值']);
+  assert.deepEqual(table.rows, [{ col_0: '会话', col_1: '48' }, { col_0: '有效咨询', col_1: '26' }]);
+  const detail = card.body.elements.find((element) => element.tag === 'markdown' && element.content?.includes('第一条'));
+  assert.equal(detail?.content, '## 详情\n\n- 第一条\n- 第二条');
+  await f.mode('card-reject');
+  const before = (await f.messages()).length;
+  await f.cli.reply(message, body, signal);
+  const attempts = (await f.messages()).slice(before);
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[0]!.a.includes('interactive'));
+  assert.equal(attempts[1]!.a[6], '--markdown');
+  assert.equal(attempts[1]!.a[7], '@./reply-0.md');
+  assert.equal(attempts[1]!.a[9], attempts[0]!.a[11]);
+  assert.equal(attempts[1]!.content, body);
+});
+
+test('pending placeholders and card patches use Card 2.0 files, with markdown fallback when patch fails', async t => {
+  const f = await fixture(t);
+  assert.equal(await f.cli.pending!(message, signal), 'om_reply');
+  let sent = (await f.messages()).at(-1)!;
+  assert.deepEqual(sent.a.slice(6,10),['--msg-type','interactive','--content','@./card.json']);
+  const pending = JSON.parse(sent.content);
+  assert.equal(pending.schema, '2.0');
+  assert.equal(pending.config.width_mode, 'compact');
+  assert.equal(pending.body.elements[0].content, '思考中…');
+  await f.cli.patch!('om_reply', '最终答案', signal);
+  sent = (await f.messages()).at(-1)!;
+  assert.deepEqual(sent.a.slice(0,7),['im','messages','patch','--message-id','om_reply','--data','@./patch-0.json']);
+  const patched = JSON.parse(JSON.parse(sent.content).content);
+  assert.equal(patched.schema, '2.0');
+  assert.equal(patched.config.width_mode, 'fill');
+  assert.equal(patched.body.elements[0].content, '最终答案');
+  await f.mode('patch-reject');
+  await f.cli.patch!('om_reply', '降级答案', signal);
+  sent = (await f.messages()).at(-1)!;
+  assert.equal(sent.a[6], '--markdown');
+  assert.equal(sent.a[7], '@./reply-0.md');
+  assert.equal(sent.content, '降级答案');
+});
+test('explicit reply modes override automatic routing without losing native tables or fallback', async t => {
+  const f = await fixture(t);
+  const group = { ...message, direct: false, mentioned: true };
+  await f.cli.reply(group, '短回复', signal, 'card');
+  const table = '| 项 | 数量 |\n| --- | --- |\n| 示例 | 3 |';
+  await f.cli.reply(message, table, signal, 'markdown');
+  await f.mode('card-reject');
+  await f.cli.reply(group, '拒收时保留原文', signal, 'card');
+  const sent = await f.messages();
+  assert.deepEqual(sent.map(s => s.a.includes('interactive') ? 'card' : s.a[6]), ['card', '--markdown', 'card', '--markdown']);
+  assert.equal(JSON.parse(sent[0]!.content).schema, '2.0');
+  assert.equal(sent[1]!.content, table);
+  assert.equal(sent[3]!.content, '拒收时保留原文');
+});
+
+
+test('thread replies pass --reply-in-thread', async t => {
+  const f = await fixture(t);
+  await f.cli.reply({ ...message, thread: true }, '线程回复', signal);
+  const sent = (await f.messages()).at(-1)!;
+  assert.ok(sent.a.includes('--reply-in-thread'));
 });
 
 test('chatName reads the bot-visible group title, sanitizing control characters and blanks', async t => {
@@ -128,19 +219,22 @@ test('chatName reads the bot-visible group title, sanitizing control characters 
   await assert.rejects(f.cli.chatName!('../wrong', signal));
 });
 
-test('long replies are split into sequential cards instead of being rejected', async t => {
+test('long replies are split into sequential markdown replies instead of being rejected', async t => {
   const f = await fixture(t);
-  const long = ('第一行结论\n' + '补充说明文字\n'.repeat(3000)); // ~21000 chars > CHUNK 18000
+  const long = ('第一行结论\n' + '补充说明文字\n'.repeat(3000)); // > 18 KB UTF-8
   await f.cli.reply(message, long, signal);
-  const calls = (await f.calls()).filter(c => c.a[0] === 'im' && c.a[1] === '+messages-reply');
-  assert.equal(calls.length, 2);
-  const first = JSON.parse(calls[0]!.a[7]!);
-  const second = JSON.parse(calls[1]!.a[7]!);
-  assert.ok(first.body.elements[0].content.length <= 18_000);
-  assert.match(second.body.elements[0].content, /^（续 2）/);
-  // second card replies to the first card's message id, keeping the thread ordered
-  assert.equal(calls[1]!.a[3], 'om_reply');
-  const joined = first.body.elements[0].content + second.body.elements[0].content.replace(/^（续 2）\n/, '');
+  const sent = await f.messages();
+  assert.ok(sent.length >= 2);
+  assert.equal(sent[0]!.a[6], '--markdown'); assert.equal(sent[0]!.a[7], '@./reply-0.md');
+  assert.ok(sent[0]!.content.length <= 18_000);
+  assert.ok(sent.every((item) => Buffer.byteLength(item.content, 'utf8') < 20_000));
+  for (let index = 1; index < sent.length; index++) {
+    assert.equal(sent[index]!.a[6], '--markdown');
+    assert.equal(sent[index]!.a[7], `@./reply-${index}.md`);
+    assert.match(sent[index]!.content, new RegExp(`^（续 ${index + 1}）`));
+    assert.equal(sent[index]!.a[5], 'om_reply');
+  }
+  const joined = sent.map((item, index) => index ? item.content.replace(/^（续 \d+）\n/, '') : item.content).join('');
   assert.equal(joined, long);
   await assert.rejects(f.cli.reply(message, 'x'.repeat(200_001), signal));
 });

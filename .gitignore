@@ -1,4 +1,6 @@
 node_modules/
+.DS_Store
+.archify/
 .env
 .env.*
 !.env.example
@@ -6,6 +8,25 @@ node_modules/
 coverage/
 *.tsbuildinfo
 compose.override.yaml
+compose.override.yml
+docker-compose.override.yaml
+docker-compose.override.yml
+
+# Local credentials, host mappings and generated data
+/credentials/
+/secrets/
+/data/
+/reports/
+host-agent-token
+host-agent-projects.json
+livechat-report-queries.json
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+*.pem
+*.key
 
 # Local daily-audit config (may contain a Feishu chat id)
 ops/daily-audit/config.json

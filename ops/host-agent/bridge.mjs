@@ -10,6 +10,7 @@ import { join } from 'node:path';
 const tokenFile = process.env.ZEN_HOST_AGENT_TOKEN_FILE || '';
 const port = Number(process.env.ZEN_HOST_AGENT_PORT || 8791);
 const projects = JSON.parse(process.env.ZEN_HOST_AGENT_PROJECTS || '{}');
+const selfProject = '@self';
 const stateDir = process.env.ZEN_HOST_AGENT_STATE || join(homedir(), '.local/state/zenyatta-host-agent');
 const jobsDir = join(stateDir, 'jobs');
 const token = tokenFile ? readFileSync(tokenFile, 'utf8').trim() : '';
@@ -26,6 +27,8 @@ const maxConcurrentPerUser = integerEnv('ZEN_HOST_AGENT_MAX_CONCURRENT_PER_USER'
 if (!token) throw new Error('缺少宿主代理令牌。');
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口无效。');
 if (!projects || typeof projects !== 'object' || Array.isArray(projects)) throw new Error('项目配置无效。');
+if (Object.hasOwn(projects, selfProject)) throw new Error('自进化目标不可由普通项目映射指定。');
+if (process.env.ZEN_HOST_AGENT_SELF_ROOT) projects[selfProject] = process.env.ZEN_HOST_AGENT_SELF_ROOT;
 if (!stateDir.startsWith('/')) throw new Error('宿主状态路径必须为绝对路径。');
 for (const [name, root] of Object.entries(projects)) {
   if (typeof root !== 'string' || !root.startsWith('/') || root.includes('\x00')) throw new Error(`项目路径无效：${name}`);
@@ -197,6 +200,7 @@ function validJobInput(body, legacy = false) {
   }
   const timeoutMs = body.timeoutMs === undefined ? maxSeconds * 1000 : body.timeoutMs;
   if (agent !== 'omp' && agent !== 'agy') return { error: 'invalid agent' };
+  if (legacy && project === selfProject) return { error: 'unknown project' };
   if (typeof project !== 'string' || project.length > 100 || !Object.hasOwn(projects, project)) return { error: 'unknown project' };
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > maxPrompt || prompt.includes('\x00')) return { error: 'invalid prompt' };
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxSeconds * 1000) return { error: 'invalid timeout' };
@@ -237,7 +241,7 @@ function progressLines(entry) {
   return [];
 }
 function pollProgress(job, final = false) {
-  if (job.agent !== 'omp' || (!final && job.state !== 'running')) return;
+  if (!job.knownTranscripts || (!final && job.state !== 'running')) return;
   job.transcript ??= transcriptFor(job);
   if (!job.transcript) return;
   let size;
@@ -333,7 +337,9 @@ function execute(job) {
   job.state = 'running';
   job.startedAt = Date.now();
   save(job);
-  if (job.agent === 'omp') {
+  // Self-development shares the checkout with local maintainers. Never infer
+  // the job's transcript from unrelated sessions opened in that directory.
+  if (job.agent === 'omp' && job.project !== selfProject) {
     // Ignore sessions that predate this job; only transcripts created after start count.
     job.knownTranscripts = new Set();
     const dir = join(ompSessions, projects[job.project].replace(/[^A-Za-z0-9]+/g, '-'));
@@ -401,6 +407,8 @@ function pump() {
   for (const job of sortedJobs()) {
     if (active.size >= maxConcurrent) break;
     if (job.state !== 'queued') continue;
+    // All self-development jobs share the same checkout, even across different owners.
+    if (job.project === selfProject && [...active].some(id => jobs.get(id)?.project === selfProject)) continue;
     const ownerActive = [...active].filter((id) => jobs.get(id)?.owner === job.owner).length;
     if (ownerActive >= maxConcurrentPerUser) continue;
     execute(job);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkHoloSQL, formatHoloResult, HoloClient } from '../src/integrations/hologres.ts';
+import { checkHoloSQL, formatHoloResult, HoloClient, toHoloQueryError } from '../src/integrations/hologres.ts';
 import { fixture } from './fixture.ts';
 
 test('SQL guard admits single read-only SELECT/WITH and refuses everything else', () => {
@@ -42,6 +42,23 @@ test('disabled client refuses queries without touching the network', async () =>
   // Guard runs before connection setup even when enabled-looking config points nowhere.
   const fake = new HoloClient({ host: 'x', port: 80, database: 'd', userFile: '/nonexistent-u', passwordFile: '/nonexistent-p' });
   await assert.rejects(fake.query('drop table t', AbortSignal.timeout(1000)), /只允许/);
+});
+
+test('holo errors keep SQL diagnostics but hide connection details and credentials', () => {
+  const sqlState = Object.assign(new Error('relation "dwd.missing" does not exist\nline 1'), { code: '42P01' });
+  const hint = toHoloQueryError(sqlState).message;
+  assert.match(hint, /42P01.*表名/);
+  assert.doesNotMatch(hint, /dwd\.missing|line 1/);
+  for (const code of ['22P02', '28P01', '08006']) {
+    const error = Object.assign(new Error('数据库返回的私有内容'), { code });
+    assert.doesNotMatch(toHoloQueryError(error).message, /私有内容/);
+  }
+  assert.throws(() => checkHoloSQL('drop table t'), (error: unknown) => {
+    assert.match(toHoloQueryError(error).message, /只允许 SELECT/);
+    return true;
+  });
+  const secret = toHoloQueryError(new Error('connect ECONNREFUSED 10.0.0.1 password=abc token: xyz'));
+  assert.equal(secret.message, 'Hologres 查询失败，请检查连接、权限或稍后重试。');
 });
 
 test('holo tool dispatches in DM and group, cites the warehouse, and refuses when unconfigured', async (t) => {

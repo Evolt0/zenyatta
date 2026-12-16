@@ -8,7 +8,7 @@
 - 时间使用 `ZEN_ZONE`（默认 `Asia/Shanghai`）；跨天或休眠唤醒后，只要当天未执行且已过设定时间，会补跑一次。
 - 网页「立即运行」直接触发，不等下一次检查；「停止任务」会关闭每日启用并中止正在进行的查询。
 - 执行状态写回 `/data/control.sqlite` 的 `audit_task` 表；页面显示 `调度器在线/未连接` 和上次执行结果。
-- 报告只包含：Sentry 24 小时未解决 Issue、`ZEN_AUDIT_SERVICES` 配置的各服务近 1 小时 `error/fatal/panic/critical` 日志样本、数据边界。**不查询 test，不修改代码。**
+- 报告只包含：Sentry 24 小时未解决 Issue、`ZEN_AUDIT_SERVICES` 配置的各服务近 24 小时 `error/fatal/panic/critical` 日志样本、数据边界。**不查询 test，不修改代码。**
 
 ## 配置
 
@@ -100,7 +100,7 @@ docker compose up -d --force-recreate assistant
 
 - 页面显示 `调度器未连接`：容器未运行，或应用启动不足 20 秒。检查 `docker compose ps` 和日志。
 - 结论 `部分不可用`：Loki 或 Sentry 查询失败；检查 secrets、CA 和容器 DNS。
-- 没有错误样本：只代表近 1 小时没有匹配到 `error/fatal/panic/critical`，不代表没有错误。
+- 没有错误样本：只代表近 24 小时没有匹配到 `error/fatal/panic/critical`，不代表没有错误。
 - 发送失败：检查飞书应用绑定、机器人是否可向该单聊发消息；发送使用机器人身份，不经过模型。
 
 ## 数据边界

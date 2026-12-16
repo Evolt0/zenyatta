@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { compile, int, lit, obj, opt, str, union, type Schema } from '@earendil-works/pi-schema';
 import { formats } from '@earendil-works/pi-schema/formats';
 import type { Args, ModelConfig, RunPi, ToolCall, ToolName, Turn } from './contracts.ts';
+import { HoloQueryError } from './integrations/hologres.ts';
 import { elapsed, inRequest } from './requests.ts';
 
 const project = str({ minLength: 1, maxLength: 160 });
@@ -11,7 +12,7 @@ const instant = str({ format: 'date-time', maxLength: 40, description: 'RFC 3339
 const tool = (description: string, parameters: Schema<Args>) => ({ description, parameters, check: compile(parameters, { formats }).check });
 export const tools = {
   list_projects: tool('列出已启用的项目；单聊和群聊都可只读查询。', obj({})),
-  observability: tool('只读查询 prod 可观测性。source=grafana 时按 service 查 Loki 错误样本：默认近 minutes 分钟（默认 60），也可用 start/end 指定自定义时间段（RFC 3339，含时区，跨度不超过 31 天）；source=sentry 时查 24 小时未解决 Issue。仅巡检接收会话可用，service 限系统说明中列出的服务。', obj({ source: str({ minLength: 1, maxLength: 16, description: 'grafana 或 sentry' }), service: opt(str({ minLength: 1, maxLength: 80 })), minutes: opt(int({ minimum: 1, maximum: 44640 })), start: opt(instant), end: opt(instant) })),
+  observability: tool('只读查询 prod 可观测性。source=grafana 时按 service 查 Loki 错误样本：默认近 24 小时（1440 分钟），也可用 start/end 指定自定义时间段（RFC 3339，含时区，跨度不超过 31 天）；source=sentry 时查 24 小时未解决 Issue。仅巡检接收会话可用，service 限系统说明中列出的服务。', obj({ source: str({ minLength: 1, maxLength: 16, description: 'grafana 或 sentry' }), service: opt(str({ minLength: 1, maxLength: 80 })), minutes: opt(int({ minimum: 1, maximum: 44640 })), start: opt(instant), end: opt(instant) })),
   holo: tool('只读查询 Hologres 数仓（PostgreSQL 语法）。仅单条 SELECT 或 WITH…SELECT；写操作、DDL、多语句一律拒绝。最多返回 50 行，单元格截断 200 字符；请自带 WHERE/LIMIT。表名用 schema.table 全名。', obj({ sql: str({ minLength: 1, maxLength: 4000, description: '单条只读 SELECT/WITH 查询' }) })),
   list_files: tool('列出已启用项目内指定目录的条目。', obj({ project, path: opt(path) })),
   search_files: tool('在项目或其子目录中搜索文字。', obj({ project, query: str({ minLength: 1, maxLength: 256 }), path: opt(path) })),
@@ -79,11 +80,13 @@ async function runModel(requestId: string, config: ModelConfig, turn: Turn, sign
   const child = fork(workerFile, [], {
     cwd: appDir, env: {}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     execArgv: ['--permission', '--max-old-space-size=192', ...(process.allowedNodeEnvironmentFlags.has('--allow-net') ? ['--allow-net'] : []),
-      ...['node_modules', 'package.json', 'src/pi.ts', 'src/pi-worker.ts', 'src/dsml.ts', 'src/contracts.ts', 'src/requests.ts'].map(p => '--allow-fs-read=' + fileURLToPath(new URL(p, appDir)))],
+      ...['node_modules', 'package.json', 'src/pi.ts', 'src/pi-worker.ts', 'src/dsml.ts', 'src/contracts.ts', 'src/requests.ts', 'src/integrations/hologres.ts'].map(p => '--allow-fs-read=' + fileURLToPath(new URL(p, appDir)))],
   });
   return await new Promise<string>((resolve, reject) => {
     const lifetime = new AbortController();
-    const timer = setTimeout(() => fail(new ModelTimeout('模型处理超时。')), 90_000);
+    // Multi-step warehouse analytics may need several schema and aggregation
+    // queries; keep a generous bound while still terminating hung workers.
+    const timer = setTimeout(() => fail(new ModelTimeout('模型处理超时。')), 5 * 60_000);
     let answer: string | undefined, nextId = 1, pending = false, toolsClosed = false;
     const lost = () => new Error('模型工作进程已停止，未取得完整结果。');
     function fail(reason: unknown) {
@@ -98,9 +101,12 @@ async function runModel(requestId: string, config: ModelConfig, turn: Turn, sign
       try {
         text = cutoff(await call(name, args, lifetime.signal), maxToolResult);
         ok = true;
-      } catch {
-        // Do not leak raw backend exceptions (CLI stderr, response bodies, credentials) to the model.
-        text = '未取得结果。请说明无法完成查询或拟稿，建议用户检查授权、参数和服务状态。';
+      } catch (error) {
+        // HoloQueryError is already sanitized to SQL validation/SQLSTATE details;
+        // all other backend exceptions stay hidden from the model.
+        text = error instanceof HoloQueryError
+          ? `${error.message} 请根据错误修正 SQL，不要重复同一失败查询。`
+          : '未取得结果。请说明无法完成查询或拟稿，建议用户检查授权、参数和服务状态。';
       }
       pending = false;
       if (!lifetime.signal.aborted) send({ kind: 'result', id, text, ok });

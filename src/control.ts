@@ -29,7 +29,7 @@ export class Control implements ChatAdminPort {
   private closing = false;
   private epoch = 0;
   private jobs = new Set<Job>();
-  private nextJobId = 1;
+  private nextJobId: number;
   private reactions = new Map<string, Promise<string | undefined>>();
   private tails = new Map<string, Promise<void>>();
   private connection?: { abort: AbortController; done: Promise<void> };
@@ -38,6 +38,7 @@ export class Control implements ChatAdminPort {
   private prune: NodeJS.Timeout;
   constructor(cfg: ControlSetup) {
     this.cfg = cfg;
+    this.nextJobId = cfg.store.workspace.nextWorkId();
     this.groupPolicy = cfg.store.groupPolicy(cfg.mentionChats);
     this.conversations = new Conversations(cfg);
     cfg.research.invalidate();
@@ -70,6 +71,10 @@ export class Control implements ChatAdminPort {
   revokeUserContext(user: string) { this.invalidate(user, false); }
   setGroupPolicy(policy: unknown) {
     this.groupPolicy = this.cfg.store.setGroupPolicy(policy);
+    this.invalidateGroups();
+  }
+  private invalidateGroups() {
+    this.conversations.forgetGroups();
     for (const job of this.jobs) if (job.group) job.abort.abort();
   }
   private allowsChat(chat: string) {
@@ -124,8 +129,10 @@ export class Control implements ChatAdminPort {
     store.transaction(() => {
       store.setProject({ ...r, label: r.label.trim() });
       // Narrowing access must drop every cached answer and pending output derived from it.
-      if (old?.enabled && (!r.enabled || (old.external && !r.external)))
+      if (old?.enabled && (!r.enabled || (old.external && !r.external))) {
+        this.invalidateGroups();
         for (const u of store.users()) this.invalidate(u.id, false);
+      }
     });
   }
   removeProject(folder: string) {
@@ -134,6 +141,7 @@ export class Control implements ChatAdminPort {
     if (!p) return;
     store.transaction(() => {
       store.removeProject(folder);
+      this.invalidateGroups();
       for (const u of store.users()) this.invalidate(u.id, false);
     });
   }
@@ -189,6 +197,7 @@ export class Control implements ChatAdminPort {
   }
   resetConfigurationContext() {
     this.cfg.store.transaction(() => {
+      this.invalidateGroups();
       for (const user of this.cfg.store.users()) this.invalidate(user.id, true);
     });
   }
@@ -334,7 +343,7 @@ export class Control implements ChatAdminPort {
     const hostWork = /^\/work\s+(?:omp|agy)(?:\s|$)/i.test(m.text.trim());
     const signal = AbortSignal.any([
       abort.signal,
-      AbortSignal.timeout(hostWork ? 35 * 60000 : m.fixAction || /^\/fix\s+确认/.test(m.text) ? 20 * 60000 : 120000),
+      AbortSignal.timeout(hostWork ? 35 * 60000 : m.fixAction || /^\/fix\s+确认/.test(m.text) ? 20 * 60000 : 6 * 60000),
     ]);
     const guard = () => {
       signal.throwIfAborted();

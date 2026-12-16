@@ -27,7 +27,7 @@ function route() {
   document.title = `${pages[currentPage]} · Zenyatta`;
   if (currentPage !== 'monitor') clearStream();
   else if (snapshot) ensureConversation();
-  if (currentPage === 'schedule') schedule.load();
+  if (currentPage === 'schedule') void schedule.load(true);
   if (currentPage === 'agents') hostAgent.load();
   window.scrollTo(0, 0);
 }

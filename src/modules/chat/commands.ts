@@ -1,5 +1,6 @@
 import { parseInstant } from '../agent/arguments.ts';
 import type { PrivateTurn } from './conversation.ts';
+import { isEvolutionCommand } from './evolution.ts';
 import type { WorkCommands } from './work.ts';
 
 const GUIDE = `## 问答
@@ -26,18 +27,25 @@ const GUIDE = `## 问答
 
 export const DRAFT_COMMAND = /^(确认|取消|任务状态)\s*(\d{1,12})$/;
 
+export function workspaceCommand(text: string) {
+  if (isEvolutionCommand(text)) return '自进化';
+  if (/^\/work(?:\s|$)/.test(text)) return '实机任务';
+}
+
 // Only unrecognized input falls through to question handling.
 export function handleCommand(turn: PrivateTurn, work: WorkCommands): Promise<void> | undefined {
   const { text, delivery: { reply } } = turn;
-  if (text === '/help') return reply(GUIDE);
+  if (text === '/help') return reply(turn.setup.store.workspace.canUseHostAgent(turn.message.user)
+    ? `${GUIDE}\n- 自进化：私聊发送「自进化 支持飞书 Card 2.0」或 /evolve <能力需求>，核对预览后确认；「自进化 状态」查看当前设置。`
+    : GUIDE);
   if (/^\/fix(?:\s|$)/.test(text)) return reply('隔离修复功能暂未开放；需要改代码请用 /work omp <项目目录> <任务>。');
   if (text === '/projects') {
     const { store, hostAgent } = turn.setup;
     const projects = store.enabledProjects();
-    const executable = store.workspace.hostAgentUsers().includes(turn.message.user) && hostAgent?.enabled;
+    const executable = store.workspace.canUseHostAgent(turn.message.user) && hostAgent?.enabled;
     if (!projects.length) return reply('当前没有已启用项目，请联系本机管理员挂载并启用。');
-    const lines = projects.map((p) => `- ${p.folder} · ${p.label} · 可问答${executable ? ' / 可执行 /work' : ''}`);
-    return reply(`已启用项目（所有单聊和群聊可查询）：\n${lines.join('\n')}`);
+    const lines = projects.map((p) => `- ${p.folder} · ${p.label} · ${turn.setup.model.local || p.external ? '可问答' : '未允许外部模型查询'}${executable ? ' / 可执行 /work' : ''}`);
+    return reply(`已启用项目：\n${lines.join('\n')}`);
   }
   if (/^\/brief(?:\s|$)/.test(text)) return briefing(turn);
   if (text === '/tasks') return listTasks(turn);
@@ -45,7 +53,7 @@ export function handleCommand(turn: PrivateTurn, work: WorkCommands): Promise<vo
   if (action) return proposeAction(turn, action[1], action[2], action[3]);
   const confirmation = /^确认任务\s+(\d{1,12})$/.exec(text);
   if (confirmation) return confirmAction(turn, Number(confirmation[1]));
-  if (/^\/work(?:\s|$)/.test(text)) return work.run(turn);
+  if (workspaceCommand(text)) return work.run(turn);
   const draft = DRAFT_COMMAND.exec(text);
   if (draft) return handleDraft(turn, draft[1], Number(draft[2]));
 }

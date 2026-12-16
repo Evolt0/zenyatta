@@ -1,6 +1,6 @@
 import type { ChatLine, FeishuPort, Incoming, ModelConfig, TaskSpec, ToolCall } from '../../contracts.ts';
 import type { KnowledgePort } from '../../developer-contracts.ts';
-import { formatHoloResult, type HoloResult } from '../../integrations/hologres.ts';
+import { formatHoloResult, HoloQueryError, toHoloQueryError, type HoloResult } from '../../integrations/hologres.ts';
 import type { ObservabilityPort } from '../../integrations/observability.ts';
 import { runProjectTool } from '../../projects.ts';
 import type { Store } from '../../store.ts';
@@ -85,11 +85,16 @@ function readTools(
       }
       case 'holo': {
         const { holo } = setup;
-        if (!holo?.enabled) throw new Error('本部署未配置 Hologres 查询。');
-        const value = formatHoloResult(await holo.query(args.sql, signal));
-        evidence.citations.add('Hologres 数仓查询');
-        evidence.summary = '上次查询 Hologres 数仓';
-        return value;
+        try {
+          if (!holo?.enabled) throw new HoloQueryError('本部署未配置 Hologres 查询。');
+          const value = formatHoloResult(await holo.query(args.sql, signal));
+          evidence.citations.add('Hologres 数仓查询');
+          evidence.summary = '上次查询 Hologres 数仓';
+          return value;
+        } catch (error) {
+          if (signal.aborted) throw error;
+          throw toHoloQueryError(error);
+        }
       }
       default:
         throw new Error(access.unsupported);
@@ -97,19 +102,24 @@ function readTools(
   };
 }
 
+function modelProjects({ store, model }: Pick<ToolSetup, 'store' | 'model'>) {
+  return store.enabledProjects().filter((project) => model.local || project.external);
+}
+
 export function groupTools(
-  setup: Pick<ToolSetup, 'store' | 'projectRoot' | 'holo'>,
+  setup: Pick<ToolSetup, 'store' | 'projectRoot' | 'holo' | 'model'>,
   chat: string,
   signal: AbortSignal,
   guard: () => void
 ) {
   const citations = new Set<string>();
+  const projects = () => modelProjects(setup);
   const read = readTools(setup, {
-    projects: () => setup.store.enabledProjects(),
-    denied: '项目未启用。',
+    projects,
+    denied: '该项目不可用或未授权给当前模型。',
     unsupported: '群问答只允许已启用项目和数仓的只读查询。',
   }, { citations }, guard);
-  return { citations, dispatch: guardedTool(setup.store, `group:${chat}`, signal, guard, read) };
+  return { projects, citations, dispatch: guardedTool(setup.store, `group:${chat}`, signal, guard, read) };
 }
 
 const DOC = /https:\/\/(?:[\w-]+\.)+(?:feishu\.cn|larksuite\.com)\/docx\/[A-Za-z0-9_-]+/g;
@@ -123,8 +133,8 @@ export function privateTools(
   guard: () => void
 ) {
   const { user, chat } = message;
-  const { store, feishu, knowledge, model } = setup;
-  const projects = () => store.enabledProjects().filter((p) => model.local || p.external);
+  const { store, feishu, knowledge } = setup;
+  const projects = () => modelProjects(setup);
   const eligible = () => projects().map((p) => p.folder);
   const evidence: PrivateEvidence = { docs: new Set(), citations: new Set() };
   const read = readTools(setup, {

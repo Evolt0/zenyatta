@@ -195,7 +195,7 @@
               <header class="panel-head"><h2 id="groupHeading">群聊 @ 回复</h2><button id="editGroupPolicy" class="quiet" disabled>设置群聊策略</button></header>
               <div class="policy-body">
                 <strong id="groupPolicyStatus">读取中</strong>
-                <p>与单聊名单无关。只有成员真正 @ 本机器人时，才在原群回复一次；不记忆群聊，不调用工具，也不读取个人或项目数据。</p>
+                <p>群聊准入与单聊名单无关。机器人仅在获准群被 @ 时回复，结合本群最近问答，可查获准项目和已配置的只读数仓，不读取个人资料。</p>
               </div>
             </section>
           </section>
@@ -204,7 +204,7 @@
               <div>
                 <p class="eyebrow"><i></i> PROJECT ACCESS</p>
                 <h1>项目授权</h1>
-                <p>启用后的项目对所有单聊用户和获准群聊开放只读查询。目录始终只读，模型外发默认关闭。</p>
+                <p>单聊和群聊共用已启用的只读项目。外部模型只能查询明确允许外发的项目。</p>
               </div>
               <button id="addProject">＋ 添加项目</button>
             </div>
@@ -291,7 +291,7 @@ ZEN_PROJECT_NAME=orders</pre>
                   </fieldset>
                 </form>
                 <p id="auditStatus" class="settings-result" role="status" hidden></p>
-                <p class="settings-foot">调度器随容器启动，保存后 20 秒内生效；停止会中止正在执行的查询。日报查 prod 的 Loki 错误与 Sentry 未解决 Issue。</p>
+                <p class="settings-foot">调度器随容器启动，保存后 20 秒内生效；停止会中止正在执行的查询。日报查 prod 的 Loki 近 24 小时错误与 Sentry 24 小时未解决 Issue。</p>
               </section>
               <section class="panel schedule-panel" aria-labelledby="reportHeading">
                 <header class="panel-head"><div><p class="eyebrow">02 / DATA REPORT</p><h2 id="reportHeading">LiveChat 数据报表</h2></div>
@@ -331,12 +331,12 @@ ZEN_PROJECT_NAME=orders</pre>
                 <form id="hostAgentForm">
                   <fieldset id="hostAgentFields" class="settings-fields" disabled>
                     <div id="hostAgentUsers" class="access-stack"></div>
-                    <p class="hint">只有勾选的已启用用户可以在单聊里使用 /work；目标项目须已在“项目授权”中启用。</p>
+                    <p class="hint">勾选的用户可在本人单聊中使用 /work 和「自进化」。/work 只面向已启用项目；自进化可改变全局回复方式，也能让实机代理修改助手自身的代码。请只勾选可信维护者。</p>
                     <div class="settings-actions"><button id="saveHostAgent" type="submit">保存授权</button></div>
                   </fieldset>
                 </form>
                 <p id="hostAgentResult" class="settings-result" role="status" hidden></p>
-                <p class="settings-foot">命令：<code>/work omp &lt;项目目录&gt; &lt;任务&gt;</code> 或 <code>/work agy &lt;项目目录&gt; &lt;任务&gt;</code>。提交后在宿主后台执行，立即返回任务号；仅限上方授权的用户和已启用项目。<code>/work list</code>、<code>/work status &lt;ID&gt;</code>、<code>/work logs &lt;ID&gt;</code>、<code>/stop &lt;ID&gt;</code> 可查询或停止。</p>
+                <p class="settings-foot">私聊发送「自进化 支持飞书 Card 2.0」或 <code>/evolve &lt;需求&gt;</code>，核对预览后确认。普通项目任务用 <code>/work omp &lt;项目目录&gt; &lt;任务&gt;</code> 或 <code>/work agy &lt;项目目录&gt; &lt;任务&gt;</code>。用 <code>/work list</code>、<code>/work status &lt;ID&gt;</code>、<code>/work logs &lt;ID&gt;</code>、<code>/stop &lt;ID&gt;</code> 查询或停止。</p>
               </section>
               <section class="panel work-panel" aria-labelledby="workJobsHeading">
                 <header class="panel-head"><div><p class="eyebrow">02 / TASKS</p><h2 id="workJobsHeading">任务与日志</h2></div><button id="refreshWorkJobs" class="quiet" type="button">刷新</button></header>
